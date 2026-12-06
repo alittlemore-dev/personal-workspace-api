@@ -199,12 +199,17 @@ class FinanceMonth:
             categories=categories,
         )
 
-    def check_transaction_period(self, period: date | None) -> None:
-        if period is not None and period not in (
-            self.period_start,
-            (self.period_start - timedelta(days=1)).replace(day=1),
-        ):
+    def check_transaction_period(self, period: date | None, *, allow_older: bool) -> None:
+        if period is None or period == self.period_start:
+            return
+        if period.day != 1 or period > self.period_start:
             raise FinanceConflictError
+        if not allow_older and next_month(period) != self.period_start:
+            raise FinanceConflictError
+
+    def is_before_previous_month(self, now: datetime) -> bool:
+        current = now.astimezone(self.time_zone).date().replace(day=1)
+        return self.period_start < current and next_month(self.period_start) < current
 
     def crossed_limits(
         self,
@@ -509,9 +514,9 @@ class FinanceTransaction:
         if not self.allows_direct_changes:
             raise FinanceConflictError
         current = now.astimezone(month.time_zone).date().replace(day=1)
-        if month.period_start != current and (
-            next_month(month.period_start) != current
-            or self.created_at.astimezone(month.time_zone).date().replace(day=1) != current
+        if (
+            month.period_start != current
+            and self.created_at.astimezone(month.time_zone).date().replace(day=1) != current
         ):
             raise FinanceConflictError
 
@@ -923,6 +928,11 @@ class FinanceHistoricalMonthParams(FinanceMonthParams):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class EnsureHistoricalFinanceMonthParams(FinanceHistoricalMonthParams):
+    currency: FinanceCurrency
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ListHistoricalFinanceTransactionsParams(FinanceHistoricalMonthParams):
     include_deleted: bool
 
@@ -1162,6 +1172,7 @@ class FinanceStatistics:
 class FinanceTransactionMonthParams(FinanceMonthParams):
     period_start: date | None
     lock: bool
+    allow_older: bool
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

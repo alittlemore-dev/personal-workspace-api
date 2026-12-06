@@ -22,6 +22,7 @@ from core.finance.schemas import (
     CreateFinanceTransactionParams,
     DeleteFinanceCategoryParams,
     EnsureFinanceMonthParams,
+    EnsureHistoricalFinanceMonthParams,
     FinanceActor,
     FinanceCategoryName,
     FinanceHistoricalMonthParams,
@@ -38,9 +39,9 @@ from core.finance.schemas import (
     UpdateOpeningBalanceParams,
 )
 from entrypoints.litestar.api.finance.schemas import (
-    ChangeMonthCurrencyRequest,
     CreateFinanceCategoryRequest,
     EnsureFinanceMonthRequest,
+    FinanceMonthCurrencyRequest,
     FinanceTransactionRequest,
     FinanceTransactionUpdateRequest,
     FinanceVersionRequest,
@@ -111,7 +112,7 @@ def provide_opening_balance_params(
 
 def provide_currency_change_params(
     data: Annotated[
-        ChangeMonthCurrencyRequest,
+        FinanceMonthCurrencyRequest,
         api_json_body(
             title="Month currency change",
             description=("Supported currency to use for this finance month."),
@@ -342,6 +343,25 @@ def provide_historical_context(
         owner_username=month_context.owner_username,
         now=month_context.now,
         period_start=period_start,
+    )
+
+
+def provide_ensure_historical_month_params(
+    data: Annotated[
+        FinanceMonthCurrencyRequest,
+        api_json_body(
+            title="Initialize a past finance month",
+            description="Currency for the new historical month.",
+            examples=({"currency": "RUB"},),
+        ),
+    ],
+    historical_context: NamedDependency[FinanceHistoricalMonthParams],
+) -> EnsureHistoricalFinanceMonthParams:
+    return EnsureHistoricalFinanceMonthParams(
+        owner_username=historical_context.owner_username,
+        now=historical_context.now,
+        period_start=historical_context.period_start,
+        currency=data.currency,
     )
 
 

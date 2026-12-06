@@ -206,6 +206,7 @@ class AssetMovementService:
                 now=context.now,
                 period_start=day.replace(day=1),
                 lock=True,
+                allow_older=False,
             ),
         )
 
@@ -257,6 +258,7 @@ class AssetMovementService:
                 now=params.now,
                 period_start=params.on_date.replace(day=1),
                 lock=False,
+                allow_older=False,
             ),
         )
         amount_rub, month_rate = Amount(0), Decimal(1)

@@ -22,6 +22,7 @@ from core.finance.schemas import (
     CreateFinanceTransactionParams,
     DeleteFinanceCategoryParams,
     EnsureFinanceMonthParams,
+    EnsureHistoricalFinanceMonthParams,
     FinanceActor,
     FinanceCategoryName,
     FinanceHistoricalMonthParams,
@@ -420,23 +421,134 @@ class TestFinanceStatisticsStorage(StorageTestCase):
                     draft=draft,
                 ),
             )
-        for period in (month.period_start, date(2026, 4, 1)):
-            with pytest.raises(FinanceConflictError):
-                await use_case.create_transaction(
-                    CreateFinanceTransactionParams(
-                        period_start=period,
-                        owner_username="late-owner",
-                        now=march,
-                        actor=FinanceActor.web("late-owner"),
-                        draft=draft,
-                    ),
-                )
+        with pytest.raises(FinanceConflictError):
+            await use_case.create_transaction(
+                CreateFinanceTransactionParams(
+                    period_start=date(2026, 4, 1),
+                    owner_username="late-owner",
+                    now=march,
+                    actor=FinanceActor.web("late-owner"),
+                    draft=draft,
+                ),
+            )
         with pytest.raises(FinanceNotFoundError):
             await storage.transaction_for_period(
                 owner_username="another-owner",
                 period_start=month.period_start,
                 transaction_id=late.id,
             )
+
+    async def test_missing_past_month_uses_current_categories_and_requested_currency(self) -> None:
+        await self.factory.db.seed_finance_templates(self.db_session)
+        storage = FinanceDatabaseStorage(session=self.db_session)
+        use_case = self.factory.core.finance_use_case(storage)
+        now = datetime(2026, 4, 1, 12, tzinfo=UTC)
+        owner = "history-month-owner"
+        await use_case.ensure_month(
+            EnsureFinanceMonthParams(
+                owner_username=owner,
+                now=now,
+                time_zone=ZoneInfo("UTC"),
+                language=LanguageEnum.EN,
+            ),
+        )
+        current = await use_case.create_category(
+            CreateFinanceCategoryParams(
+                owner_username=owner,
+                now=now,
+                kind=FinanceKind.EXPENSE,
+                name=FinanceCategoryName("Current category"),
+                planned_amount=Amount(100),
+            ),
+        )
+        params = EnsureHistoricalFinanceMonthParams(
+            owner_username=owner,
+            now=now,
+            period_start=date(2026, 1, 1),
+            currency=FinanceCurrency.RUB,
+        )
+        month = await use_case.ensure_historical_month(params)
+        assert month.period_start == date(2026, 1, 1)
+        assert month.currency == FinanceCurrency.RUB
+        assert month.opening_balance == 0
+        category = next(row for row in month.categories if row.name == "Current category")
+        original = next(row for row in current.categories if row.name == "Current category")
+        assert category.stable_id == original.stable_id
+        assert category.id != original.id
+        assert category.planned_amount is None
+        assert (await use_case.ensure_historical_month(params)).id == month.id
+
+    async def test_older_expense_is_readable_and_correctable_in_its_creation_month(self) -> None:
+        await self.factory.db.seed_finance_templates(self.db_session)
+        storage = FinanceDatabaseStorage(session=self.db_session)
+        use_case = self.factory.core.finance_use_case(storage)
+        occurred_at = datetime(2026, 1, 13, 12, tzinfo=UTC)
+        now = datetime(2026, 4, 1, 12, tzinfo=UTC)
+        owner = "history-owner"
+        initial = EnsureFinanceMonthParams(
+            owner_username=owner,
+            now=occurred_at,
+            time_zone=ZoneInfo("UTC"),
+            language=LanguageEnum.EN,
+        )
+        january = await use_case.ensure_month(initial)
+        current = await use_case.ensure_month(
+            EnsureFinanceMonthParams(
+                owner_username=owner,
+                now=now,
+                time_zone=initial.time_zone,
+                language=initial.language,
+            ),
+        )
+        category = next(row for row in january.categories if row.kind == FinanceKind.EXPENSE)
+        await storage.save_rate_set(rate_set=self.factory.core.finance_rate_set(occurred_at.date()))
+        entry = await use_case.create_transaction(
+            CreateFinanceTransactionParams(
+                period_start=january.period_start,
+                owner_username=owner,
+                now=now,
+                actor=FinanceActor.web(owner),
+                draft=self.factory.core.finance_transaction_draft(
+                    category_id=category.id,
+                    amount=Amount("12.50"),
+                    currency=FinanceCurrency.USD,
+                    occurred_at=occurred_at,
+                ),
+            ),
+        )
+        deleted = await use_case.set_transaction_deleted(
+            SetFinanceTransactionDeletedParams(
+                period_start=january.period_start,
+                owner_username=owner,
+                now=now,
+                transaction_id=entry.id,
+                version=entry.version,
+                deleted=True,
+            ),
+        )
+        await use_case.set_transaction_deleted(
+            SetFinanceTransactionDeletedParams(
+                period_start=january.period_start,
+                owner_username=owner,
+                now=now,
+                transaction_id=entry.id,
+                version=deleted.version,
+                deleted=False,
+            ),
+        )
+        report = await use_case.statistics(
+            FinanceStatisticsParams(
+                owner_username=owner,
+                now=now,
+                period=FinanceStatisticsPeriod.THIS_MONTH,
+                currency=FinanceStatisticsCurrency.MONTH,
+                period_start=january.period_start,
+            ),
+        )
+        assert report.reports[0].expense.actual == Decimal("12.50")
+        assert (
+            await storage.get_month(owner_username=owner, now=now)
+        ).opening_balance == current.opening_balance
 
     async def test_all_budget_values_convert_and_native_statistics_keep_currencies_separate(  # noqa: PLR0915
         self,

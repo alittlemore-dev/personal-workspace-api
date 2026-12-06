@@ -9,6 +9,7 @@ from core.finance.schemas import (
     CreateFinanceTransactionParams,
     DeleteFinanceCategoryParams,
     EnsureFinanceMonthParams,
+    EnsureHistoricalFinanceMonthParams,
     FinanceHistoricalMonthParams,
     FinanceMonthParams,
     FinanceStatisticsParams,
@@ -31,6 +32,7 @@ from entrypoints.litestar.api.finance.dependencies import (
     provide_currency_change_params,
     provide_delete_category_params,
     provide_delete_transaction_params,
+    provide_ensure_historical_month_params,
     provide_ensure_month_params,
     provide_finance_context,
     provide_historical_context,
@@ -391,6 +393,31 @@ class FinanceApiController(Controller):
     ) -> FinanceMonthResponse:
         return FinanceMonthResponse.from_domain(await use_case.historical_month(historical_context))
 
+    @post(
+        "/months/{year:int}/{month:int}/ensure",
+        status_code=status_codes.HTTP_200_OK,
+        dependencies={
+            "historical_context": Provide(provide_historical_context, sync_to_thread=False),
+            "params": Provide(provide_ensure_historical_month_params, sync_to_thread=False),
+        },
+        opt={"pat_permissions": ("workspace.finance.create",), "error_statuses": (400, 404, 409)},
+        description=(
+            "Initialize a past month from the current month's categories, with "
+            "the supplied currency and no opening balance transfer or plans. "
+            "Return the stored month if it already exists with the same currency, "
+            "or return 409 if the existing currency differs. The current month "
+            "must already exist. The calendar year must allow a prior year for statistics.\n\n"
+            "Personal API token permissions: workspace.finance.create."
+        ),
+        summary="Ensure historical month",
+    )
+    async def ensure_historical_month(
+        self,
+        use_case: FromDishka[FinanceUseCase],
+        params: NamedDependency[EnsureHistoricalFinanceMonthParams],
+    ) -> FinanceMonthResponse:
+        return FinanceMonthResponse.from_domain(await use_case.ensure_historical_month(params))
+
     @get(
         "/months/{year:int}/{month:int}/transactions",
         dependencies={
@@ -442,10 +469,15 @@ class FinanceApiController(Controller):
             "historical_context": Provide(provide_historical_context, sync_to_thread=False),
             "params": Provide(provide_historical_create_transaction_params, sync_to_thread=False),
         },
-        opt={"pat_permissions": ("workspace.finance.create",), "error_statuses": (400, 404, 503)},
+        opt={
+            "pat_permissions": ("workspace.finance.create",),
+            "error_statuses": (400, 404, 409, 503),
+        },
         description=(
-            "Record a transaction in the selected historical month using the "
-            "supplied category, currency, and occurrence timestamp.\n\nPersonal "
+            "Record a transaction in an initialized historical month using its "
+            "category snapshot ID, a supported currency, and an occurrence timestamp "
+            "in that month. Months older than the previous month do not trigger "
+            "notifications.\n\nPersonal "
             "API token permissions: workspace.finance.create."
         ),
         summary="Historical create transaction",

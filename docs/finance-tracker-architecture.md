@@ -88,10 +88,11 @@ A month is a calendar month in the tracker's time zone. It contains:
 - category plan snapshots denominated in that currency;
 - transactions whose occurrence timestamps fall within the month.
 
-The current month is fully editable. The immediately preceding month accepts late transactions
-and changes to transactions created during the current tracker-local month. Earlier transactions
-and all older months are read-only. Historical budgets, month currencies, and opening balances
-are locked; late changes preserve the current month's opening balance.
+The current month is fully editable. The web interface accepts late transactions in the previous
+month. The transaction API accepts new entries in any initialized past month and changes to
+historical transactions created during the current tracker-local month. Historical budgets, month
+currencies, and opening balances are locked. Late changes preserve the current month's opening
+balance.
 
 ### 4.3. Category
 
@@ -583,13 +584,15 @@ an empty state without creating snapshots. Historical reads preserve their own c
 Protected read endpoints under `/api/finance/months/{year}/{month}` expose the monthly view,
 `/transactions?include_deleted=...`, and `/transactions/{id}/revisions`. They validate the calendar
 period, reject future months, and scope every query and transaction lookup to the authenticated
-owner. The same historical transaction paths support create, update, soft-delete, and restore.
-Only the immediately preceding month accepts new operations. Historical changes require the
-operation's persisted creation month to equal the current tracker-local month. Earlier records,
-older months, and future months reject mutation, including direct API calls. Category plans,
-month currency, and opening balances remain locked for past months. Late transaction changes do
-not update the current month's opening balance. Existing current-month mutation endpoints retain
-full editing and Telegram confirmation semantics.
+owner. The API supports creating transactions in any stored past month. Use
+`POST /api/finance/months/{year}/{month}/ensure` with a currency to initialize a missing month
+from the current month's category names and stable identities, without plans or a balance transfer.
+Historical transaction requests use category snapshot IDs from the target month. Updating,
+soft-deleting, or restoring a historical operation requires its persisted creation month to equal
+the current tracker-local month. Changes older than the immediately preceding month do not dispatch
+finance events or check active asset goals. Category plans, month currency, and opening balances
+remain locked for past months. The web interface continues to offer late entry for the preceding
+month. Late transaction changes do not update the current month's opening balance.
 
 `GET /api/finance/statistics?period=...&currency=...` accepts `today`, `thisWeek`, `thisMonth`,
 `thisYear`, `last7Days`, `last30Days`, and `last365Days`; currency is `month`, AMD, RUB, USD, or EUR. Responses contain a `reports` collection.

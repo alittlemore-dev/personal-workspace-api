@@ -130,7 +130,7 @@ class FinanceMonthService:
             if params.lock
             else self.storage.get_month(owner_username=params.owner_username, now=params.now)
         )
-        current.check_transaction_period(params.period_start)
+        current.check_transaction_period(params.period_start, allow_older=params.allow_older)
         if params.period_start is None or params.period_start == current.period_start:
             return current
         return await (
@@ -166,6 +166,7 @@ class FinanceMonthService:
                     tracker=tracker,
                     following=month,
                     period_start=current_period,
+                    currency=month.currency,
                     now=now,
                 )
         archived = await self.storage.archived_category_ids(tracker=tracker)
@@ -194,6 +195,8 @@ class FinanceEventService:
         transaction: FinanceTransaction,
         now: datetime,
     ) -> None:
+        if after.is_before_previous_month(now):
+            return
         await self.dispatcher.publish(
             event=FinanceEvent(
                 owner_username=owner_username,
@@ -220,6 +223,8 @@ class FinanceEventService:
         transaction: FinanceTransaction,
         now: datetime,
     ) -> None:
+        if after.is_before_previous_month(now):
+            return
         await self.dispatcher.check_asset_goal(owner_username=owner_username, now=now)
         for payload in after.crossed_limits(before, transaction):
             await self.dispatcher.publish(

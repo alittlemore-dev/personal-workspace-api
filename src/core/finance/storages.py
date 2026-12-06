@@ -70,6 +70,7 @@ class FinanceStorage(ABC):
         tracker: FinanceTracker,
         following: FinanceMonth,
         period_start: date,
+        currency: FinanceCurrency,
         now: datetime,
     ) -> FinanceMonth: ...
 

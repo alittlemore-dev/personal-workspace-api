@@ -47,7 +47,7 @@ class OpeningBalanceRequest(CamelCaseSchema):
     )
 
 
-class ChangeMonthCurrencyRequest(CamelCaseSchema):
+class FinanceMonthCurrencyRequest(CamelCaseSchema):
     currency: FinanceCurrency = Field(
         description="Currency; allowed values are listed in the referenced enumeration.",
         examples=["RUB"],

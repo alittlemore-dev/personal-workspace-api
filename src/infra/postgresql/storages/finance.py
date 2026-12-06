@@ -454,12 +454,13 @@ class FinanceDatabaseStorage(FinanceStorage):
         tracker: FinanceTracker,
         following: FinanceMonth,
         period_start: date,
+        currency: FinanceCurrency,
         now: datetime,
     ) -> FinanceMonth:
         month = FinanceMonthModel(
             tracker_id=tracker.id,
             period_start=period_start,
-            currency=following.currency,
+            currency=currency,
             opening_balance=Amount(0),
             previous_month_id=None,
             transferred_balance=None,

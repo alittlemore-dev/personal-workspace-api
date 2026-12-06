@@ -11,7 +11,9 @@ from core.finance.enums import (
 )
 from core.finance.exceptions import (
     FinanceConflictError,
+    FinanceNotFoundError,
     FinanceRateUnavailableError,
+    InvalidFinanceDataError,
 )
 from core.finance.schemas import (
     ChangeFinanceCurrencyParams,
@@ -20,6 +22,7 @@ from core.finance.schemas import (
     CreateFinanceTransactionParams,
     DeleteFinanceCategoryParams,
     EnsureFinanceMonthParams,
+    EnsureHistoricalFinanceMonthParams,
     FinanceCategoryArchival,
     FinanceCategoryCreation,
     FinanceCategoryDeletion,
@@ -245,6 +248,7 @@ class FinanceUseCase:
                 now=params.now,
                 period_start=params.period_start,
                 lock=False,
+                allow_older=True,
             ),
         )
         zone = month.time_zone
@@ -264,6 +268,7 @@ class FinanceUseCase:
                 now=params.now,
                 period_start=params.period_start,
                 lock=True,
+                allow_older=True,
             ),
         )
         if params.actor.source == FinanceSource.TELEGRAM:
@@ -306,6 +311,7 @@ class FinanceUseCase:
                 now=params.now,
                 period_start=params.period_start,
                 lock=False,
+                allow_older=True,
             ),
         )
         await self.events.created(
@@ -327,6 +333,7 @@ class FinanceUseCase:
                 now=params.now,
                 period_start=params.period_start,
                 lock=False,
+                allow_older=True,
             ),
         )
         zone = month.time_zone
@@ -366,6 +373,7 @@ class FinanceUseCase:
                 now=params.now,
                 period_start=params.period_start,
                 lock=True,
+                allow_older=True,
             ),
         )
         existing = await (
@@ -401,6 +409,7 @@ class FinanceUseCase:
                 now=params.now,
                 period_start=params.period_start,
                 lock=False,
+                allow_older=True,
             ),
         )
         await self.events.changed(
@@ -422,6 +431,7 @@ class FinanceUseCase:
                 now=params.now,
                 period_start=params.period_start,
                 lock=True,
+                allow_older=True,
             ),
         )
         existing = await (
@@ -452,6 +462,7 @@ class FinanceUseCase:
                 now=params.now,
                 period_start=params.period_start,
                 lock=False,
+                allow_older=True,
             ),
         )
         await self.events.changed(
@@ -496,6 +507,36 @@ class FinanceUseCase:
             owner_username=params.owner_username,
             period_start=params.period_start,
         )
+
+    async def ensure_historical_month(
+        self,
+        params: EnsureHistoricalFinanceMonthParams,
+    ) -> FinanceMonth:
+        if params.period_start.year == date.min.year:
+            raise InvalidFinanceDataError
+        tracker = await self.storage.lock_tracker(owner_username=params.owner_username)
+        if tracker is None:
+            raise FinanceNotFoundError
+        current = await self.storage.get_month(owner_username=params.owner_username, now=params.now)
+        params.check_period(current)
+        if params.period_start == current.period_start:
+            raise FinanceConflictError
+        try:
+            month = await self.storage.get_month_for_period(
+                owner_username=params.owner_username,
+                period_start=params.period_start,
+            )
+        except FinanceNotFoundError:
+            return await self.storage.create_preceding_month(
+                tracker=tracker,
+                following=current,
+                period_start=params.period_start,
+                currency=params.currency,
+                now=params.now,
+            )
+        if month.currency != params.currency:
+            raise FinanceConflictError
+        return month
 
     async def historical_transactions(
         self,

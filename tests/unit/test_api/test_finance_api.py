@@ -18,6 +18,7 @@ from core.finance.schemas import (
     CreateFinanceCategoryParams,
     CreateFinanceTransactionParams,
     EnsureFinanceMonthParams,
+    EnsureHistoricalFinanceMonthParams,
     FinanceActor,
     FinanceCategoryName,
     FinanceStatisticsComposition,
@@ -55,6 +56,22 @@ class TestFinanceApi(ApiTestCase):
         )
         assert isinstance(self.use_case.ensure_month.await_args.args[0].language, LanguageEnum)
         assert response.json()["timezoneName"] == "UTC"
+
+    def test_ensure_historical_month_passes_selected_period_currency_and_owner(self) -> None:
+        self.use_case.ensure_historical_month.return_value = self.factory.core.finance_month()
+        response = self.api.client.post(
+            "/api/finance/months/2026/1/ensure",
+            json={"currency": "RUB"},
+        )
+        self.asserts.status(response=response, expected_status=codes.OK)
+        self.use_case.ensure_historical_month.assert_awaited_once_with(
+            EnsureHistoricalFinanceMonthParams(
+                owner_username=TEST_USERNAME,
+                now=TEST_CURRENT_DATETIME,
+                period_start=date(2026, 1, 1),
+                currency=FinanceCurrency.RUB,
+            ),
+        )
 
     def test_create_category_passes_validated_value_objects(self) -> None:
         self.use_case.create_category.return_value = self.factory.core.finance_month()

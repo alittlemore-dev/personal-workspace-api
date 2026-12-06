@@ -31,6 +31,7 @@ from core.finance.schemas import (
     FinanceOpeningBalanceUpdate,
     FinanceRevisions,
     FinanceStatisticsComposition,
+    FinanceStatisticsHistoryPeriod,
     FinanceStatisticsParams,
     FinanceStatisticsResult,
     FinanceStatisticsWindow,
@@ -551,9 +552,15 @@ class FinanceUseCase:
             if stored_rate is None:
                 raise FinanceRateUnavailableError
             budget_rate = await self.storage.get_rate_set(rate_set_id=stored_rate[0])
+        history_periods = FinanceStatisticsHistoryPeriod.for_window(
+            params.period,
+            window,
+            params.now,
+        )
         source = await self.storage.statistics_source(
             owner_username=params.owner_username,
-            start=previous_window.start,
+            start=min(history_periods[0].start, previous_window.start),
+            report_start=previous_window.start,
             end=window.end,
             currency=(
                 month.currency
@@ -570,6 +577,7 @@ class FinanceUseCase:
                 month=month,
                 window=window,
                 previous_window=previous_window,
+                history_periods=history_periods,
                 source=source,
                 budget_rate=budget_rate,
             ),

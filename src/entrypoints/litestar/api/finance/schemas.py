@@ -500,6 +500,40 @@ class FinanceStatisticsBreakdownResponse(CamelCaseSchema):
     )
 
 
+class FinanceStatisticsHistoryPeriodResponse(CamelCaseSchema):
+    start: datetime = Field(description="Inclusive history period start.")
+    end: datetime = Field(description="Exclusive history period end.")
+    in_progress: bool = Field(description="The history period has not ended.")
+    complete: bool = Field(
+        description="A finished period fully covered by tracking in the report currency.",
+    )
+
+
+class FinanceStatisticsHistoryCategoryResponse(CamelCaseSchema):
+    id: str = Field(description="Stable category identifier; empty for uncategorized operations.")
+    name: str = Field(description="Category name as of the report window.")
+    amounts: list[Decimal | None] = Field(
+        description="Actual category sums in period order, serialized as decimal strings or null.",
+    )
+
+
+class FinanceStatisticsHistoryBreakdownResponse(CamelCaseSchema):
+    total_amounts: list[Decimal | None] = Field(
+        description="Actual totals in period order, serialized as decimal strings or null.",
+    )
+    categories: list[FinanceStatisticsHistoryCategoryResponse] = Field(
+        description="Categories with operations in the history window.",
+    )
+
+
+class FinanceStatisticsHistoryResponse(CamelCaseSchema):
+    periods: list[FinanceStatisticsHistoryPeriodResponse] = Field(
+        description="History periods in chronological order.",
+    )
+    income: FinanceStatisticsHistoryBreakdownResponse = Field(description="Income history.")
+    expense: FinanceStatisticsHistoryBreakdownResponse = Field(description="Expense history.")
+
+
 class FinanceStatisticsResponse(CamelCaseSchema):
     budget_rate_effective_on: date | None = Field(
         description=(
@@ -535,6 +569,9 @@ class FinanceStatisticsResponse(CamelCaseSchema):
     expense: FinanceStatisticsBreakdownResponse = Field(
         description="Expense; see the nested schema for its fields.",
     )
+    history: FinanceStatisticsHistoryResponse = Field(
+        description="Totals and category totals across successive report periods.",
+    )
     net: Decimal = Field(
         description="Income minus expenses for the selected window.",
         examples=["78749.50"],
@@ -569,6 +606,7 @@ class FinanceStatisticsResponse(CamelCaseSchema):
             available_since=statistics.available_since,
             income=FinanceStatisticsBreakdownResponse.model_validate(statistics.income),
             expense=FinanceStatisticsBreakdownResponse.model_validate(statistics.expense),
+            history=FinanceStatisticsHistoryResponse.model_validate(statistics.history),
             net=statistics.net,
             previous_net=statistics.previous_net,
             uncategorized_income=statistics.uncategorized_income,

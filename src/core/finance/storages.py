@@ -223,6 +223,7 @@ class FinanceStorage(ABC):
         *,
         owner_username: str,
         start: datetime,
+        report_start: datetime,
         end: datetime,
         currency: FinanceCurrency | None,
     ) -> FinanceStatisticsSource: ...

@@ -21,6 +21,7 @@ from core.finance.schemas import (
     FinanceActor,
     FinanceCategoryName,
     FinanceStatisticsComposition,
+    FinanceStatisticsHistoryPeriod,
     FinanceStatisticsParams,
     FinanceStatisticsSource,
     FinanceStatisticsWindow,
@@ -169,10 +170,16 @@ class TestFinanceApi(ApiTestCase):
                 month=month,
                 window=window,
                 previous_window=previous,
+                history_periods=FinanceStatisticsHistoryPeriod.for_window(
+                    params.period,
+                    window,
+                    now,
+                ),
                 source=FinanceStatisticsSource(
-                    available_since=date(2026, 9, 1),
+                    available_since=window.start.date(),
                     facts=[],
                     currencies=[FinanceCurrency.USD],
+                    month_currencies=None,
                 ),
                 budget_rate=None,
             ),
@@ -193,6 +200,8 @@ class TestFinanceApi(ApiTestCase):
         assert payload["window"]["granularity"] == "day"
         assert payload["monthly"]["currency"] == month.currency
         assert payload["uncategorizedIncome"] == "0.00"
+        assert payload["history"]["income"]["totalAmounts"] == ["0.00"]
+        assert payload["history"]["periods"][0]["inProgress"]
         self.use_case.statistics.assert_awaited_once_with(params)
         invalid = self.api.client.get(
             "/api/finance/statistics",

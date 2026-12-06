@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -14,12 +15,97 @@ from core.finance.enums import (
 from core.finance.exceptions import FinanceConflictError, InvalidFinanceDataError
 from core.finance.schemas import (
     Amount,
+    FinanceStatisticsComposition,
     FinanceStatisticsFact,
+    FinanceStatisticsHistoryPeriod,
     FinanceStatisticsParams,
+    FinanceStatisticsSource,
     FinanceStatisticsWindow,
 )
 from core.finance.services import FinanceStatisticsService
 from tests.helpers.factories.core import CoreFactoryHelper
+
+
+@pytest.mark.parametrize(
+    ("period", "limit", "first_start", "last_start", "last_end"),
+    [
+        (FinanceStatisticsPeriod.TODAY, 14, (2026, 9, 20), (2026, 10, 3), (2026, 10, 4)),
+        (FinanceStatisticsPeriod.THIS_WEEK, 12, (2026, 7, 13), (2026, 9, 28), (2026, 10, 5)),
+        (FinanceStatisticsPeriod.THIS_MONTH, 12, (2025, 11, 1), (2026, 10, 1), (2026, 11, 1)),
+        (FinanceStatisticsPeriod.THIS_YEAR, 5, (2022, 1, 1), (2026, 1, 1), (2027, 1, 1)),
+        (FinanceStatisticsPeriod.LAST_7_DAYS, 12, (2026, 7, 12), (2026, 9, 27), (2026, 10, 4)),
+        (FinanceStatisticsPeriod.LAST_30_DAYS, 12, (2025, 10, 9), (2026, 9, 4), (2026, 10, 4)),
+        (FinanceStatisticsPeriod.LAST_365_DAYS, 5, (2021, 10, 5), (2025, 10, 4), (2026, 10, 4)),
+    ],
+)
+def test_statistics_history_uses_contiguous_filter_periods(
+    period: FinanceStatisticsPeriod,
+    limit: int,
+    first_start: tuple[int, int, int],
+    last_start: tuple[int, int, int],
+    last_end: tuple[int, int, int],
+) -> None:
+    now = datetime(2026, 10, 2, 23, tzinfo=UTC)
+    window, _ = FinanceStatisticsWindow.for_period(period, now, ZoneInfo("Asia/Yerevan"))
+    history = FinanceStatisticsHistoryPeriod.for_window(period, window, now)
+    assert len(history) == limit
+    assert history[0].start.date() == date(*first_start)
+    assert history[-1].start.date() == date(*last_start)
+    assert history[-1].end.date() == date(*last_end)
+    assert all(left.end == right.start for left, right in pairwise(history))
+    assert all(point.complete and not point.in_progress for point in history[:-1])
+    assert history[-1].in_progress
+    assert not history[-1].complete
+
+
+@pytest.mark.parametrize("available_since", [date(2026, 1, 1), date(2026, 2, 1)])
+def test_history_retains_saved_amount_shifted_into_an_earlier_local_day(
+    available_since: date,
+) -> None:
+    now = datetime(2026, 2, 1, 12, tzinfo=UTC)
+    zone = ZoneInfo("America/New_York")
+    period = FinanceStatisticsPeriod.TODAY
+    window, previous = FinanceStatisticsWindow.for_period(period, now, zone)
+    february = date(2026, 2, 1)
+    result = FinanceStatisticsService().history(
+        FinanceStatisticsComposition(
+            params=FinanceStatisticsParams(
+                owner_username="owner",
+                now=now,
+                period=period,
+                currency=FinanceStatisticsCurrency.MONTH,
+            ),
+            month=CoreFactoryHelper.finance_month(),
+            window=window,
+            previous_window=previous,
+            history_periods=FinanceStatisticsHistoryPeriod.for_window(period, window, now),
+            source=FinanceStatisticsSource(
+                available_since=available_since,
+                facts=[
+                    FinanceStatisticsFact(
+                        currency=FinanceCurrency.RUB,
+                        occurred_at=datetime(2026, 2, 1, 1, tzinfo=UTC),
+                        kind=FinanceKind.INCOME,
+                        amount=Amount(90),
+                        category_id="salary",
+                        category_name="Salary",
+                        category_period=february,
+                    ),
+                ],
+                currencies=[FinanceCurrency.RUB],
+                month_currencies={
+                    date(2026, 1, 1): FinanceCurrency.USD,
+                    february: FinanceCurrency.RUB,
+                },
+            ),
+            budget_rate=None,
+        ),
+        FinanceCurrency.RUB,
+    )
+    assert result.periods[-2].start.date() == date(2026, 1, 31)
+    assert not result.periods[-2].complete
+    assert result.income.total_amounts[-2:] == [90, 0]
+    assert result.income.categories[0].amounts[-2:] == [90, 0]
 
 
 @pytest.mark.parametrize(

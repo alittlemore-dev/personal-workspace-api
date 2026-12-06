@@ -149,6 +149,18 @@ class TestFinanceStatisticsStorage(StorageTestCase):
         assert statistics.income.categories[0].name == "Renamed"
         assert len(statistics.income.categories) == 1
         assert statistics.monthly is None
+        before_second = (
+            await use_case.statistics(
+                FinanceStatisticsParams(
+                    owner_username="analytics-owner",
+                    now=february.replace(hour=11),
+                    period=FinanceStatisticsPeriod.THIS_MONTH,
+                    currency=FinanceStatisticsCurrency.USD,
+                ),
+            )
+        ).reports[0]
+        assert before_second.income.actual == 20
+        assert before_second.history.income.total_amounts == [10, 0]
         await use_case.set_transaction_deleted(
             SetFinanceTransactionDeletedParams(
                 period_start=None,
@@ -172,6 +184,11 @@ class TestFinanceStatisticsStorage(StorageTestCase):
         assert filtered.income.actual == 0
         assert filtered.income.previous == 10
         assert filtered.income.change_percent == -100
+        assert filtered.history.income.total_amounts == [10, 0]
+        assert [period.complete for period in filtered.history.periods] == [True, False]
+        assert filtered.history.income.categories[0].id == income.stable_id
+        assert filtered.history.income.categories[0].name == "Renamed"
+        assert filtered.history.income.categories[0].amounts == [10, 0]
         with pytest.raises(FinanceNotFoundError):
             await storage.get_month_for_period(
                 owner_username="another-owner",

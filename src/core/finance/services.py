@@ -26,6 +26,10 @@ from core.finance.schemas import (
     FinanceStatisticsCategory,
     FinanceStatisticsComposition,
     FinanceStatisticsFact,
+    FinanceStatisticsHistory,
+    FinanceStatisticsHistoryBreakdown,
+    FinanceStatisticsHistoryCategory,
+    FinanceStatisticsHistoryPeriod,
     FinanceStatisticsPoint,
     FinanceStatisticsResult,
     FinanceStatisticsWindow,
@@ -236,17 +240,7 @@ class FinanceStatisticsService:
             currency=composition.params.currency,
             reports=[
                 self.compose(
-                    composition=replace(
-                        composition,
-                        source=replace(
-                            composition.source,
-                            facts=[
-                                fact
-                                for fact in composition.source.facts
-                                if fact.currency == currency
-                            ],
-                        ),
-                    ),
+                    composition=composition,
                     currency=currency,
                     include_budget=composition.params.currency != FinanceStatisticsCurrency.MONTH
                     or currency == composition.month.currency,
@@ -267,9 +261,10 @@ class FinanceStatisticsService:
         window = composition.window
         previous_window = composition.previous_window
         source = composition.source
+        facts = [fact for fact in source.facts if fact.currency == currency]
         budget_rate = composition.budget_rate
         monthly = (
-            month.statistics_projection(currency, source.facts, budget_rate)
+            month.statistics_projection(currency, facts, budget_rate)
             if include_budget
             and params.period == FinanceStatisticsPeriod.THIS_MONTH
             and (
@@ -280,23 +275,21 @@ class FinanceStatisticsService:
             else None
         )
         current_facts = [
-            fact
-            for fact in source.facts
-            if window.contains(fact.occurred_at) and not fact.category_id
+            fact for fact in facts if window.contains(fact.occurred_at) and not fact.category_id
         ]
         income = self.breakdown(
             kind=FinanceKind.INCOME,
             currency=currency,
             window=window,
             previous_window=previous_window,
-            facts=source.facts,
+            facts=facts,
         )
         expense = self.breakdown(
             kind=FinanceKind.EXPENSE,
             currency=currency,
             window=window,
             previous_window=previous_window,
-            facts=source.facts,
+            facts=facts,
         )
         return FinanceStatistics(
             period=params.period,
@@ -305,6 +298,7 @@ class FinanceStatisticsService:
             window=window,
             previous_window=previous_window,
             available_since=source.available_since,
+            history=self.history(composition, currency),
             income=income,
             expense=expense,
             net=Amount(income.actual - expense.actual).rounded(currency),
@@ -325,6 +319,87 @@ class FinanceStatisticsService:
             budget_rate_effective_on=budget_rate.effective_on
             if monthly is not None and budget_rate is not None and currency != month.currency
             else None,
+        )
+
+    def history(
+        self,
+        composition: FinanceStatisticsComposition,
+        currency: FinanceCurrency,
+    ) -> FinanceStatisticsHistory:
+        source = composition.source
+        now = composition.params.now
+        periods: list[FinanceStatisticsHistoryPeriod] = []
+        buckets: list[list[FinanceStatisticsFact] | None] = []
+        for period in composition.history_periods:
+            facts_in_period = [
+                fact
+                for fact in source.facts
+                if period.start <= fact.occurred_at < period.end and fact.occurred_at <= now
+            ]
+            facts = [fact for fact in facts_in_period if fact.currency == currency]
+            if period.end.date() <= source.available_since and not facts:
+                continue
+
+            has_data, covered = source.history_coverage(period, now, currency)
+            periods.append(
+                replace(
+                    period,
+                    complete=period.complete and covered and len(facts) == len(facts_in_period),
+                ),
+            )
+            buckets.append(facts if facts or has_data else None)
+        return FinanceStatisticsHistory(
+            periods=periods,
+            income=self.history_breakdown(buckets, FinanceKind.INCOME, currency),
+            expense=self.history_breakdown(buckets, FinanceKind.EXPENSE, currency),
+        )
+
+    def history_breakdown(
+        self,
+        buckets: list[list[FinanceStatisticsFact] | None],
+        kind: FinanceKind,
+        currency: FinanceCurrency,
+    ) -> FinanceStatisticsHistoryBreakdown:
+        names: dict[str, tuple[date, str]] = {}
+        totals_by_category: list[dict[str, Amount] | None] = []
+        for bucket in buckets:
+            if bucket is None:
+                totals_by_category.append(None)
+                continue
+            totals: dict[str, Amount] = {}
+            for fact in bucket:
+                if fact.kind != kind:
+                    continue
+                category_id = fact.category_id
+                totals[category_id] = Amount(totals.get(category_id, Amount(0)) + fact.amount)
+                before = names.get(category_id)
+                if before is None or fact.category_period >= before[0]:
+                    names[category_id] = (fact.category_period, fact.category_name)
+            totals_by_category.append(totals)
+
+        return FinanceStatisticsHistoryBreakdown(
+            total_amounts=[
+                Amount(sum(totals.values(), Amount(0))).rounded(currency)
+                if totals is not None
+                else None
+                for totals in totals_by_category
+            ],
+            categories=[
+                FinanceStatisticsHistoryCategory(
+                    id=category_id,
+                    name=name,
+                    amounts=[
+                        totals.get(category_id, Amount(0)).rounded(currency)
+                        if totals is not None
+                        else None
+                        for totals in totals_by_category
+                    ],
+                )
+                for category_id, (_, name) in sorted(
+                    names.items(),
+                    key=lambda item: (not item[0], item[1][1].casefold(), item[0]),
+                )
+            ],
         )
 
     def breakdown(

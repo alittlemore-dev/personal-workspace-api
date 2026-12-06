@@ -1212,6 +1212,7 @@ class FinanceDatabaseStorage(FinanceStorage):
         *,
         owner_username: str,
         start: datetime,
+        report_start: datetime,
         end: datetime,
         currency: FinanceCurrency | None,
     ) -> FinanceStatisticsSource:
@@ -1280,27 +1281,28 @@ class FinanceDatabaseStorage(FinanceStorage):
                     else period_start,
                 ),
             )
-        currencies = (
-            [currency]
-            if currency is not None
-            else list(
-                await self.session.scalars(
-                    select(FinanceMonthModel.currency)
-                    .where(
-                        FinanceMonthModel.tracker_id == tracker.id,
-                        FinanceMonthModel.period_start
-                        >= start.astimezone(tracker.time_zone).date().replace(day=1),
-                        FinanceMonthModel.period_start < end.astimezone(tracker.time_zone).date(),
-                    )
-                    .distinct()
-                    .order_by(FinanceMonthModel.currency),
+        month_currencies = None
+        if currency is None:
+            months = await self.session.execute(
+                select(FinanceMonthModel.period_start, FinanceMonthModel.currency).where(
+                    FinanceMonthModel.tracker_id == tracker.id,
+                    FinanceMonthModel.period_start
+                    >= start.astimezone(tracker.time_zone).date().replace(day=1),
+                    FinanceMonthModel.period_start < end.astimezone(tracker.time_zone).date(),
                 ),
             )
-        )
+            month_currencies = {month.period_start: month.currency for month in months}
+            report_month = report_start.astimezone(tracker.time_zone).date().replace(day=1)
+            currencies = sorted(
+                {value for period, value in month_currencies.items() if period >= report_month},
+            )
+        else:
+            currencies = [currency]
         return FinanceStatisticsSource(
             available_since=available_since,
             facts=facts,
             currencies=currencies,
+            month_currencies=month_currencies,
         )
 
     async def lock_month_for_period(

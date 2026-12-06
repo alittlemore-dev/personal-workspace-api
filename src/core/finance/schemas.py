@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Self, TypedDict
 from zoneinfo import ZoneInfo
@@ -1010,6 +1010,54 @@ class FinanceStatisticsWindow:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceStatisticsHistoryPeriod:
+    start: datetime
+    end: datetime
+    in_progress: bool
+    complete: bool
+
+    @classmethod
+    def for_window(
+        cls,
+        period: FinanceStatisticsPeriod,
+        window: FinanceStatisticsWindow,
+        now: datetime,
+    ) -> list[Self]:
+        limit = {
+            FinanceStatisticsPeriod.TODAY: 14,
+            FinanceStatisticsPeriod.THIS_WEEK: 12,
+            FinanceStatisticsPeriod.THIS_MONTH: 12,
+            FinanceStatisticsPeriod.THIS_YEAR: 5,
+            FinanceStatisticsPeriod.LAST_7_DAYS: 12,
+            FinanceStatisticsPeriod.LAST_30_DAYS: 12,
+            FinanceStatisticsPeriod.LAST_365_DAYS: 5,
+        }[period]
+        start, end = window.start.date(), window.end.date()
+        step = end - start
+        zone = window.start.tzinfo
+        periods: list[Self] = []
+        for _ in range(limit):
+            end_at = datetime.combine(end, datetime.min.time(), zone)
+            in_progress = now.astimezone(UTC) < end_at.astimezone(UTC)
+            periods.append(
+                cls(
+                    start=datetime.combine(start, datetime.min.time(), zone),
+                    end=end_at,
+                    in_progress=in_progress,
+                    complete=not in_progress,
+                ),
+            )
+            end = start
+            if period == FinanceStatisticsPeriod.THIS_MONTH:
+                start = (start - timedelta(days=1)).replace(day=1)
+            elif period == FinanceStatisticsPeriod.THIS_YEAR:
+                start = date(start.year - 1, 1, 1)
+            else:
+                start -= step
+        return periods[::-1]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class FinanceStatisticsFact:
     currency: FinanceCurrency
     occurred_at: datetime
@@ -1025,6 +1073,45 @@ class FinanceStatisticsSource:
     available_since: date
     facts: list[FinanceStatisticsFact]
     currencies: list[FinanceCurrency]
+    month_currencies: dict[date, FinanceCurrency] | None
+
+    def history_coverage(
+        self,
+        period: FinanceStatisticsHistoryPeriod,
+        now: datetime,
+        currency: FinanceCurrency,
+    ) -> tuple[bool, bool]:
+        starts_before_tracking = period.start.date() < self.available_since
+        if self.month_currencies is None:
+            return True, not starts_before_tracking
+
+        month = max(period.start.date(), self.available_since).replace(day=1)
+        end = min(period.end.date(), now.astimezone(period.start.tzinfo).date() + timedelta(days=1))
+        matches = []
+        while month < end:
+            matches.append(self.month_currencies.get(month) == currency)
+            month = next_month(month)
+        return any(matches), bool(matches) and all(matches) and not starts_before_tracking
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceStatisticsHistoryCategory:
+    id: str
+    name: str
+    amounts: list[Amount | None]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceStatisticsHistoryBreakdown:
+    total_amounts: list[Amount | None]
+    categories: list[FinanceStatisticsHistoryCategory]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceStatisticsHistory:
+    periods: list[FinanceStatisticsHistoryPeriod]
+    income: FinanceStatisticsHistoryBreakdown
+    expense: FinanceStatisticsHistoryBreakdown
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1061,6 +1148,7 @@ class FinanceStatistics:
     window: FinanceStatisticsWindow
     previous_window: FinanceStatisticsWindow
     available_since: date
+    history: FinanceStatisticsHistory
     income: FinanceStatisticsBreakdown
     expense: FinanceStatisticsBreakdown
     net: Amount
@@ -1088,5 +1176,6 @@ class FinanceStatisticsComposition:
     month: FinanceMonth
     window: FinanceStatisticsWindow
     previous_window: FinanceStatisticsWindow
+    history_periods: list[FinanceStatisticsHistoryPeriod]
     source: FinanceStatisticsSource
     budget_rate: FinanceRateSet | None

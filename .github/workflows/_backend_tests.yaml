@@ -35,6 +35,10 @@ jobs:
         uses: astral-sh/setup-uv@v10.4.0
         with:
           cache-suffix: "backend-tests"
+      - name: Install image codec headers for the Pillow build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev libwebp-dev zlib1g-dev
       - name: "Run backend tests with coverage"
         run: make tests-coverage
       - name: "Coverage Badge"

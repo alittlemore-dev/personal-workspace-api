@@ -6,7 +6,11 @@ ENV UV_VENV_PATH=/project/.venv
 WORKDIR $APP_PATH
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential=12.12 \
+ && apt-get install -y --no-install-recommends \
+    build-essential=12.12 \
+    libjpeg62-turbo-dev=1:2.1.5-4 \
+    libwebp-dev=1.5.0-0.1 \
+    zlib1g-dev=1:1.3.dfsg+really1.3.1-1+deb13u1 \
  && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml uv.lock ./
@@ -24,6 +28,10 @@ ENV PATH=$APP_PATH/.venv/bin:${PATH}
 
 RUN apt-get update \
  && apt-get upgrade -y \
+ && apt-get install -y --no-install-recommends \
+    libjpeg62-turbo=1:2.1.5-4 \
+    libwebpdemux2=1.5.0-0.1 \
+    libwebpmux3=1.5.0-0.1 \
  && rm -rf /var/lib/apt/lists/* \
  && rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14 \
  && rm -rf /usr/local/lib/python3.14/ensurepip /usr/local/lib/python3.14/site-packages/pip* \

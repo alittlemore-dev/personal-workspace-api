@@ -15,7 +15,13 @@ run_pip_audit() {
 
     cache_dir="$(mktemp -d)"
     trap "rm -rf '${cache_dir}'" RETURN
-    uv run pip-audit --local --strict --progress-spinner off --cache-dir "$cache_dir"
+    # PyPI has no version endpoint for the pinned upstream Pillow source.
+    # Audit every installed distribution via OSV and keep PyPI checks for the registry lock.
+    uv run pip-audit --local --strict --vulnerability-service osv --progress-spinner off --cache-dir "$cache_dir"
+    uv export --locked --all-groups --no-emit-project --no-emit-package pillow \
+        --output-file "$cache_dir/registry.txt" --quiet
+    uv run pip-audit --strict --require-hashes --disable-pip -r "$cache_dir/registry.txt" \
+        --progress-spinner off --cache-dir "$cache_dir"
 }
 
 action="${1:?action is required}"

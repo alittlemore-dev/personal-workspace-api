@@ -36,9 +36,7 @@ jobs:
         with:
           cache-suffix: "backend-tests"
       - name: Install image codec headers for the Pillow build
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libjpeg-dev libwebp-dev zlib1g-dev
+        run: bash scripts/install_ci_image_codecs.sh
       - name: "Run backend tests with coverage"
         run: make tests-coverage
       - name: "Coverage Badge"

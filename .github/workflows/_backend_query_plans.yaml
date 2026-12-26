@@ -38,6 +38,8 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           cache-suffix: backend-query-plans
+      - name: Install image codec headers for the Pillow build
+        run: bash scripts/install_ci_image_codecs.sh
       - name: Run Knowledge and Resumes query plans
         run: make query-plans-realistic
       - name: Upload query-plan reports

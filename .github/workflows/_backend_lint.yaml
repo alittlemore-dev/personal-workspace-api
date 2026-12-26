@@ -20,5 +20,7 @@ jobs:
         uses: astral-sh/setup-uv@v10.4.0
         with:
           cache-suffix: "backend-lint"
+      - name: Install image codec headers for the Pillow build
+        run: bash scripts/install_ci_image_codecs.sh
       - name: "Ruff lint"
         run: make ruff-lint-check

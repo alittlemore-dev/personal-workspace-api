@@ -1,13 +1,13 @@
 from functools import partial
 
-from core.knowledge.files.clients import KnowledgeFileObjectCleaner
+from core.files.clients import PrivateFileObjectCleaner
 from infra.post_commit_actions import PostCommitActions
 
 
-def register_knowledge_object_cleanup(
+def register_private_object_cleanup(
     *,
     object_names: tuple[str, ...],
-    object_cleaner: KnowledgeFileObjectCleaner,
+    object_cleaner: PrivateFileObjectCleaner,
     post_commit_actions: PostCommitActions,
 ) -> None:
     if not object_names:

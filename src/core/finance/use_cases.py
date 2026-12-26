@@ -6,7 +6,6 @@ from core.finance.clients import FinanceRateClient
 from core.finance.enums import (
     FinanceCurrency,
     FinanceSource,
-    FinanceStatisticsCurrency,
     FinanceStatisticsPeriod,
 )
 from core.finance.exceptions import (
@@ -32,6 +31,7 @@ from core.finance.schemas import (
     FinanceMonth,
     FinanceMonthParams,
     FinanceOpeningBalanceUpdate,
+    FinanceProduct,
     FinanceRevisions,
     FinanceStatisticsComposition,
     FinanceStatisticsHistoryPeriod,
@@ -49,6 +49,7 @@ from core.finance.schemas import (
     HistoricalFinanceRevisionsParams,
     ListFinanceTransactionsParams,
     ListHistoricalFinanceTransactionsParams,
+    SearchFinanceProductsParams,
     SetFinanceCategoryArchivedParams,
     SetFinanceTransactionDeletedParams,
     TelegramFinanceContextParams,
@@ -255,7 +256,7 @@ class FinanceUseCase:
         params.draft.validate(period_start=month.period_start, time_zone=zone)
         if params.actor.source == FinanceSource.TELEGRAM and month.id != params.actor.month_id:
             raise FinanceConflictError
-        month.get_category(params.draft.category_id).check_accepting_transaction(None)
+        params.draft.check_categories(month, None)
         rate_set_id = await self.resolve_rate_set_id(
             on_date=params.draft.occurred_at.astimezone(zone).date(),
         )
@@ -295,8 +296,9 @@ class FinanceUseCase:
             ).date().replace(day=1):
                 raise FinanceConflictError
         params.draft.validate(period_start=month.period_start, time_zone=month.time_zone)
-        category = month.get_category(params.draft.category_id)
-        category.check_accepting_transaction(None)
+        category = params.draft.check_categories(month, None)
+        if category is None:
+            raise FinanceNotFoundError
         result = await self.storage.create_transaction(
             write=FinanceTransactionCreation(
                 month=month,
@@ -350,9 +352,7 @@ class FinanceUseCase:
                 period_start=month.period_start,
             )
         )
-        existing.check_writable(month, params.now)
-        existing.check_updatable(params.version)
-        existing.validate_update(params.draft, month)
+        params = existing.validate_update(params, month)
         rate_set_id = (
             await self.resolve_rate_set_id(on_date=params.draft.occurred_at.astimezone(zone).date())
             if existing.has_monetary_change(params.draft, zone)
@@ -389,11 +389,8 @@ class FinanceUseCase:
                 period_start=month.period_start,
             )
         )
-        existing.check_writable(month, params.now)
-        existing.check_updatable(params.version)
-        existing.validate_update(params.draft, month)
-        category = month.get_category(params.draft.category_id)
-        category.check_accepting_transaction(existing.category_id)
+        params = existing.validate_update(params, month)
+        category = params.draft.check_categories(month, existing)
         result = await self.storage.update_transaction(
             write=FinanceTransactionUpdate(
                 month=month,
@@ -403,6 +400,8 @@ class FinanceUseCase:
                 pricing=pricing,
             ),
         )
+        if existing.receipt_only(params.draft):
+            return result
         after = await self.months.for_transaction(
             FinanceTransactionMonthParams(
                 owner_username=params.owner_username,
@@ -473,6 +472,13 @@ class FinanceUseCase:
             now=params.now,
         )
         return result
+
+    async def products(self, params: SearchFinanceProductsParams) -> list[FinanceProduct]:
+        return await self.storage.products(
+            owner_username=params.owner_username,
+            query=params.query,
+            limit=params.limit,
+        )
 
     async def revisions(self, params: FinanceTransactionRevisionsParams) -> FinanceRevisions:
         return FinanceRevisions(
@@ -598,19 +604,12 @@ class FinanceUseCase:
             window,
             params.now,
         )
-        source = await self.storage.statistics_source(
+        currency = params.report_currency(month)
+        data = await self.storage.statistics_data(
             owner_username=params.owner_username,
             start=min(history_periods[0].start, previous_window.start),
-            report_start=previous_window.start,
             end=window.end,
-            currency=(
-                month.currency
-                if params.currency == FinanceStatisticsCurrency.MONTH
-                and params.period == FinanceStatisticsPeriod.THIS_MONTH
-                else None
-                if params.currency == FinanceStatisticsCurrency.MONTH
-                else FinanceCurrency(params.currency)
-            ),
+            currency=currency,
         )
         return self.statistics_service.compose_result(
             FinanceStatisticsComposition(
@@ -619,7 +618,7 @@ class FinanceUseCase:
                 window=window,
                 previous_window=previous_window,
                 history_periods=history_periods,
-                source=source,
+                source=data.for_report(previous_window.start, window.end, currency),
                 budget_rate=budget_rate,
             ),
         )

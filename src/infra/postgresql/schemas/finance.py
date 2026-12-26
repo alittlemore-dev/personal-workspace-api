@@ -1,16 +1,32 @@
 from datetime import date
 from decimal import Decimal
-from typing import Self
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, RootModel, model_validator
 
 from core.finance.enums import FinanceCurrency, FinanceKind, FinanceLimitScope
-from core.finance.schemas import Amount, FinanceEventPayload, FinanceTransactionSnapshot
+from core.finance.schemas import (
+    Amount,
+    FinanceEventPayload,
+    FinanceReceipt,
+    FinanceTransactionSnapshot,
+)
+from infra.postgresql.schemas.validators import (
+    read_legacy_receipt,
+    read_legacy_transaction_snapshot,
+)
+
+StoredReceipt = Annotated[FinanceReceipt, BeforeValidator(read_legacy_receipt)]
+
+
+class FinanceReceiptSchema(RootModel[StoredReceipt]):
+    pass
 
 
 class FinanceTransactionSnapshotSchema(BaseModel):
     model_config = ConfigDict(frozen=True, serialize_by_alias=True, validate_by_name=True)
 
+    receipt: StoredReceipt | None
     category_id: str | None = Field(alias="categoryId")
     kind: str
     amount: str
@@ -22,9 +38,12 @@ class FinanceTransactionSnapshotSchema(BaseModel):
     version: int
     deleted: bool
 
+    normalize_legacy_snapshot = model_validator(mode="before")(read_legacy_transaction_snapshot)
+
     @classmethod
     def from_domain_schema(cls, snapshot: FinanceTransactionSnapshot) -> Self:
         return cls(
+            receipt=snapshot["receipt"],
             category_id=snapshot["categoryId"],
             kind=snapshot["kind"],
             amount=snapshot["amount"],
@@ -39,6 +58,7 @@ class FinanceTransactionSnapshotSchema(BaseModel):
 
     def to_domain_schema(self) -> FinanceTransactionSnapshot:
         return {
+            "receipt": self.receipt,
             "categoryId": self.category_id,
             "kind": self.kind,
             "amount": self.amount,

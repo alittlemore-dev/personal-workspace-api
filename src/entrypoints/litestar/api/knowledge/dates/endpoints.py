@@ -2,6 +2,7 @@ from dishka import FromDishka
 from litestar import Controller, delete, get, post, put, status_codes
 from litestar.di import NamedDependency, Provide
 
+from core.files.clients import PrivateFileObjectCleaner
 from core.knowledge.dates.schemas import (
     CreateKnowledgeDateParams,
     DeleteKnowledgeDateParams,
@@ -10,7 +11,7 @@ from core.knowledge.dates.schemas import (
     UpdateKnowledgeDateParams,
 )
 from core.knowledge.dates.use_cases import KnowledgeDatesUseCase
-from core.knowledge.files.clients import KnowledgeFileObjectCleaner
+from entrypoints.litestar.api.files.post_commit import register_private_object_cleanup
 from entrypoints.litestar.api.knowledge.dates.dependencies import (
     provide_create_date_params,
     provide_delete_date_params,
@@ -22,7 +23,6 @@ from entrypoints.litestar.api.knowledge.dates.schemas import (
     KnowledgeDateResponseSchema,
     KnowledgeDatesResponseSchema,
 )
-from entrypoints.litestar.api.knowledge.files.post_commit import register_knowledge_object_cleanup
 from infra.config.constants import constants
 from infra.post_commit_actions import PostCommitActions
 
@@ -31,8 +31,8 @@ class KnowledgeDatesApiController(Controller):
     path = "/knowledge/dates"
     tags = ["knowledge dates"]
     response_headers = {
-        constants.knowledge_files.cache_control_header_name: (
-            constants.knowledge_files.no_store_header_value
+        constants.private_response.cache_control_header_name: (
+            constants.private_response.no_store_header_value
         ),
     }
 
@@ -143,14 +143,14 @@ class KnowledgeDatesApiController(Controller):
     async def delete_date(
         self,
         use_case: FromDishka[KnowledgeDatesUseCase],
-        object_cleaner: FromDishka[KnowledgeFileObjectCleaner],
+        object_cleaner: FromDishka[PrivateFileObjectCleaner],
         post_commit_actions: FromDishka[PostCommitActions],
         params: NamedDependency[DeleteKnowledgeDateParams],
     ) -> None:
         object_names = await use_case.delete_date(
             params=params,
         )
-        register_knowledge_object_cleanup(
+        register_private_object_cleanup(
             object_names=object_names,
             object_cleaner=object_cleaner,
             post_commit_actions=post_commit_actions,

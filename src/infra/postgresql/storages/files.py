@@ -12,7 +12,7 @@ from core.files.exceptions import NamespaceNotAllowedError
 from core.files.schemas import StoredFile, StoredFiles
 from core.files.storages import FileStorage
 from core.files.types import Namespace
-from infra.postgresql.models import FileModel, ResumeModel
+from infra.postgresql.models import FileModel, FinanceAttachmentModel, ResumeModel
 from infra.postgresql.models.knowledge.files import KnowledgeItemFileModel
 
 
@@ -26,6 +26,7 @@ class FilesDatabaseStorage(FileStorage):
     ) -> ColumnElement[bool]:
         return or_(
             exists().where(KnowledgeItemFileModel.file_id == file_id),
+            exists().where(FinanceAttachmentModel.file_id == file_id),
             exists().where(ResumeModel.content["profile"]["photo_file_id"].astext == file_id),
         )
 

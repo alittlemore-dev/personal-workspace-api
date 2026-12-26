@@ -35,6 +35,20 @@ class FinanceSource(StrEnum):
     TELEGRAM = "telegram"
 
 
+class FinanceProductUnit(StrEnum):
+    UNSPECIFIED = ""
+    PIECE = "pc"
+    KILOGRAM = "kg"
+    GRAM = "g"
+    LITRE = "l"
+    MILLILITRE = "ml"
+
+
+class FinanceTaxMode(StrEnum):
+    MONEY = "money"
+    PERCENT = "percent"
+
+
 class FinanceEventKind(StrEnum):
     TRANSACTION = "finance.transaction_by_other"
     LIMIT = "finance.expense_limit_exceeded"

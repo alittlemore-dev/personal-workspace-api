@@ -41,6 +41,7 @@ class FinanceAssetFactory:
     ) -> AssetMovement:
         created = datetime.combine(day, time(12), tzinfo=UTC)
         return AssetMovement(
+            attachment_count=0,
             id=uuid4().hex,
             request_id=uuid4(),
             version=1,

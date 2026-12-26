@@ -14,8 +14,9 @@ from core.finance.schemas import (
     FinanceMonthRollover,
     FinanceOpeningBalanceUpdate,
     FinanceOpeningProjection,
+    FinanceProduct,
     FinanceRateSet,
-    FinanceStatisticsSource,
+    FinanceStatisticsData,
     FinanceTemplateCategory,
     FinanceTracker,
     FinanceTransaction,
@@ -28,6 +29,15 @@ from core.i18n.enums import LanguageEnum
 
 
 class FinanceStorage(ABC):
+    @abstractmethod
+    async def products(
+        self,
+        *,
+        owner_username: str,
+        query: str,
+        limit: int,
+    ) -> list[FinanceProduct]: ...
+
     @abstractmethod
     async def lock_tracker(self, *, owner_username: str) -> FinanceTracker | None: ...
 
@@ -219,15 +229,14 @@ class FinanceStorage(ABC):
     ) -> list[FinanceTransactionRevision]: ...
 
     @abstractmethod
-    async def statistics_source(
+    async def statistics_data(
         self,
         *,
         owner_username: str,
         start: datetime,
-        report_start: datetime,
         end: datetime,
         currency: FinanceCurrency | None,
-    ) -> FinanceStatisticsSource: ...
+    ) -> FinanceStatisticsData: ...
 
     @abstractmethod
     async def lock_month_for_period(

@@ -31,6 +31,8 @@ from core.finance.assets.schemas import (
 )
 from core.finance.assets.services import AssetMovementService
 from core.finance.assets.valuation import AssetValuationParams
+from core.finance.attachments.enums import FinanceOperationKind
+from core.finance.attachments.schemas import FinanceAttachmentTarget
 from core.finance.enums import FinanceCurrency, FinanceKind
 from core.finance.exceptions import (
     FinanceConflictError,
@@ -55,9 +57,11 @@ from infra.postgresql.models.finance import (
 )
 from infra.postgresql.models.finance_assets import AssetMovementModel, AssetMovementRevisionModel
 from infra.postgresql.models.finance_notifications import FinanceEventModel
+from infra.postgresql.storages.files import FilesDatabaseStorage
 from infra.postgresql.storages.finance import FinanceDatabaseStorage
 from infra.postgresql.storages.finance_asset_analytics import FinanceAssetAnalyticsStorage
 from infra.postgresql.storages.finance_assets import AssetDatabaseStorage
+from infra.postgresql.storages.finance_attachments import FinanceAttachmentsDatabaseStorage
 from tests.helpers.factories.finance_assets import FinanceAssetFactory as Factory
 from tests.test_cases import StorageTestCase
 
@@ -1009,6 +1013,51 @@ class TestFinanceAssets(StorageTestCase):
         assert [row.deleted for row in revisions] == [False, True]
         month = await self.journal.finance.get_month(owner_username=self.owner, now=self.now)
         assert month.transfers[month.currency].withdrawals == 60
+
+    async def test_payout_and_income_share_one_permission_checked_attachment_list(self) -> None:
+        command = self.command(Kind.PAYOUT_TO_BUDGET, 1200)
+        movement = await self.journal.apply(command)
+        assert movement.transaction_id
+        links = FinanceAttachmentsDatabaseStorage(
+            session=self.db_session,
+            namespace="knowledge-private",
+        )
+        target = FinanceAttachmentTarget(
+            owner_username=self.owner,
+            kind=FinanceOperationKind.MOVEMENT,
+            operation_id=movement.id,
+            can_access_assets=True,
+        )
+        payout = replace(
+            target,
+            kind=FinanceOperationKind.TRANSACTION,
+            operation_id=movement.transaction_id,
+        )
+        empty = await links.get_attachments(target)
+        stored = await FilesDatabaseStorage(session=self.db_session).create_file(
+            namespace="knowledge-private",
+            file=self.factory.core.stored_file(namespace="knowledge-private"),
+        )
+        key = uuid4()
+        await links.attach(empty.operation, key, stored.id)
+        shared = await links.get_attachments(payout)
+        assert shared.files == {key: stored}
+        assert shared == await links.get_attachments(target)
+        with pytest.raises(AssetPermissionError):
+            shared.check_access(replace(payout, can_access_assets=False))
+        with pytest.raises(FinanceNotFoundError):
+            await links.get_attachments(replace(target, owner_username="other"))
+        journal = await self.journal.storage.list_movements(owner_username=self.owner, end=None)
+        transaction = await self.journal.finance.get_transaction(
+            owner_username=self.owner,
+            transaction_id=movement.transaction_id,
+            now=self.now,
+        )
+        assert transaction.attachment_count == journal[0].attachment_count == 1
+        assert (await self.journal.apply(command)).attachment_count == 1
+        assert transaction.version == journal[0].version == 1
+        await links.detach(shared.operation, stored.id)
+        assert not (await links.get_attachments(target)).files
 
     async def test_linked_income_moves_only_with_group(self) -> None:
         command = self.command(Kind.PAYOUT_TO_BUDGET, 1200)

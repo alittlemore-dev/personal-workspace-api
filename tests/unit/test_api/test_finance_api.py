@@ -93,6 +93,13 @@ class TestFinanceApi(ApiTestCase):
         assert isinstance(params.name, FinanceCategoryName)
         assert isinstance(params.planned_amount, Amount)
 
+    @pytest.mark.parametrize("query", ["   ", "abc\x00def"])
+    def test_invalid_product_query_is_rejected_before_search(self, query: str) -> None:
+        self.use_case.products.return_value = []
+        response = self.api.client.get("/api/finance/products", params={"query": query})
+        self.asserts.status(response=response, expected_status=codes.BAD_REQUEST)
+        self.use_case.products.assert_not_awaited()
+
     def test_create_transaction_decodes_money_and_timestamp(self) -> None:
         self.use_case.create_transaction.return_value = self.factory.core.finance_transaction()
         response = self.api.client.post(

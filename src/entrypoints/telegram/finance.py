@@ -382,6 +382,9 @@ class FinanceConversation:
 
     def draft(self, data: dict[str, Any]) -> FinanceTransactionDraft:
         return FinanceTransactionDraft(
+            receipt_limits=constants.finance.receipt_limits,
+            receipt=None,
+            keep_receipt=False,
             category_id=data["category_id"],
             amount=Amount(data["amount"]),
             currency=FinanceCurrency(data["currency"]),

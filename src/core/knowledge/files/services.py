@@ -2,14 +2,11 @@ import hashlib
 from dataclasses import dataclass
 from datetime import datetime
 
+from core.files.clients import PrivateFileClient, PrivateFileRollbackRegistrar
 from core.files.exceptions import FileSizeTooLargeError
 from core.files.file_name_generators import FileNameGenerator
 from core.files.storages import FileStorage
-from core.knowledge.files.clients import (
-    KnowledgeFileClient,
-    KnowledgeFileRollbackRegistrar,
-    KnowledgePhotoProcessor,
-)
+from core.knowledge.files.clients import KnowledgePhotoProcessor
 from core.knowledge.files.enums import KnowledgeFileProcessing
 from core.knowledge.files.schemas import (
     KnowledgeFile,
@@ -25,7 +22,7 @@ from core.knowledge.files.storages import KnowledgeFilesStorage
 class KnowledgeFileCrudService:
     storage: KnowledgeFilesStorage
     shared_file_storage: FileStorage
-    client: KnowledgeFileClient
+    client: PrivateFileClient
     photo_processor: KnowledgePhotoProcessor
     file_name_generator: FileNameGenerator
     config: KnowledgeFileServiceConfig
@@ -36,7 +33,7 @@ class KnowledgeFileCrudService:
         params: KnowledgeFileUploadParams,
         processing: KnowledgeFileProcessing,
         now: datetime,
-        rollback_registrar: KnowledgeFileRollbackRegistrar,
+        rollback_registrar: PrivateFileRollbackRegistrar,
     ) -> KnowledgeFile:
         rules = (
             self.config.normalized_raster_image_rules

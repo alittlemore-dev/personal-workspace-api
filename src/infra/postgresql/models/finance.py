@@ -19,10 +19,18 @@ from sqlalchemy_dev_utils.types.datetime import UTCDateTime
 from sqlalchemy_dev_utils.types.pydantic import PydanticType
 
 from core.finance.enums import FinanceCurrency, FinanceKind, FinanceRevisionAction, FinanceSource
+from core.finance.schemas import (
+    Amount,
+    FinanceAllocation,
+    FinancePosting,
+    FinanceTransaction,
+    FinanceTransactionPricing,
+)
 from infra.postgresql.models.base import BaseModel, TableArgs
 from infra.postgresql.models.mixins.ids import HexUuidIDMixin
 from infra.postgresql.schemas.finance import (
     FinanceMonthCurrencySnapshotSchema,
+    FinanceReceiptSchema,
     FinanceTransactionSnapshotSchema,
 )
 from infra.postgresql.types import ZoneInfoType
@@ -122,6 +130,7 @@ class FinanceRateModel(BaseModel):
 
 
 class FinanceTransactionModel(HexUuidIDMixin, BaseModel):
+    receipt: Mapped[FinanceReceiptSchema | None] = mapped_column(PydanticType(FinanceReceiptSchema))
     managed_by_assets: Mapped[bool] = mapped_column(Boolean, server_default=false())
     month_id: Mapped[str] = mapped_column(ForeignKey(FinanceMonthModel.id))
     month_category_id: Mapped[str | None] = mapped_column(
@@ -146,6 +155,61 @@ class FinanceTransactionModel(HexUuidIDMixin, BaseModel):
     deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+    def to_domain_schema(
+        self,
+        category: FinanceMonthCategoryModel | None,
+        rate_set: FinanceRateSetModel,
+        display_rate: FinanceRateModel,
+        attachment_count: int,
+    ) -> FinanceTransaction:
+        pricing = FinanceTransactionPricing(
+            rate_set_id=self.rate_set_id,
+            amount_rub=Amount(self.amount_rub),
+        )
+        return FinanceTransaction(
+            receipt=self.receipt.root if self.receipt is not None else None,
+            attachment_count=attachment_count,
+            managed_by_assets=self.managed_by_assets,
+            created_at=self.created_at,
+            id=self.id,
+            source=self.source,
+            author_id=self.author_id,
+            author_label=self.author_label,
+            category_id=self.month_category_id,
+            category_name=category.name if category is not None else "",
+            kind=self.kind,
+            amount=Amount(self.original_amount),
+            currency=self.original_currency,
+            converted_amount=pricing.converted(display_rate.currency, display_rate.rub_per_unit),
+            occurred_at=self.occurred_at,
+            description=self.description,
+            rate_effective_on=rate_set.effective_on,
+            version=self.version,
+            deleted=self.deleted_at is not None,
+            pricing=pricing,
+        )
+
+    def to_posting(
+        self,
+        period_start: date,
+        currency: FinanceCurrency,
+        rub_per_unit: Decimal | None,
+    ) -> FinancePosting:
+        return FinancePosting(
+            kind=self.kind,
+            currency=currency,
+            occurred_at=self.occurred_at,
+            period_start=period_start,
+            allocation=FinanceAllocation(
+                category_id=self.month_category_id or "",
+                amount=self.original_amount,
+                currency=self.original_currency,
+                receipt=self.receipt.root if self.receipt is not None else None,
+            ),
+            amount_rub=self.amount_rub,
+            rub_per_unit=rub_per_unit,
+        )
 
     @declared_attr.directive
     @classmethod

@@ -1,5 +1,6 @@
 from unittest.mock import AsyncMock, Mock, patch
 
+import pytest
 from litestar.middleware.logging import LoggingMiddleware
 
 from entrypoints.litestar.initializers.main import create_logging_middleware_config
@@ -13,13 +14,28 @@ def test_request_logging_excludes_raw_query_values() -> None:
     assert config.middleware_class is PrivacySafeLoggingMiddleware
 
 
-async def test_request_logging_redacts_private_knowledge_path_and_parameters() -> None:
+@pytest.mark.parametrize(
+    ("path", "params", "redacted"),
+    [
+        ("/api/knowledge/people/" + "1" * 32, {"person_id": "1" * 32}, "/api/knowledge/{private}"),
+        (
+            "/api/finance/attachments/transaction/operation/file",
+            {"kind": "transaction", "operation_id": "operation", "file_id": "file"},
+            "/api/finance/attachments/{private}",
+        ),
+    ],
+)
+async def test_request_logging_redacts_private_path_and_parameters(
+    path: str,
+    params: dict[str, str],
+    redacted: str,
+) -> None:
     middleware = PrivacySafeLoggingMiddleware(
         app=AsyncMock(),
         config=create_logging_middleware_config(),
     )
     request = Mock()
-    request.url.path = "/api/knowledge/people/11111111111111111111111111111111"
+    request.url.path = path
 
     with patch.object(
         LoggingMiddleware,
@@ -29,7 +45,7 @@ async def test_request_logging_redacts_private_knowledge_path_and_parameters() -
                 "message": "HTTP Request",
                 "path": request.url.path,
                 "method": "GET",
-                "path_params": {"person_id": "1" * 32},
+                "path_params": params,
             },
         ),
     ):
@@ -37,13 +53,13 @@ async def test_request_logging_redacts_private_knowledge_path_and_parameters() -
 
     assert result == {
         "message": "HTTP Request",
-        "path": "/api/knowledge/{private}",
+        "path": redacted,
         "method": "GET",
         "path_params": {},
     }
 
 
-async def test_request_logging_keeps_non_knowledge_route_path() -> None:
+async def test_request_logging_keeps_healthcheck_route_path() -> None:
     middleware = PrivacySafeLoggingMiddleware(
         app=AsyncMock(),
         config=create_logging_middleware_config(),

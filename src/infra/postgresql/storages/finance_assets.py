@@ -2,9 +2,10 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from uuid import UUID
 
-from sqlalchemy import delete, insert, or_, select, type_coerce, update
+from sqlalchemy import Select, delete, func, insert, or_, select, type_coerce, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import ScalarSelect
 
 from core.finance.assets.schemas import (
     AssetBudgetPosting,
@@ -30,6 +31,7 @@ from infra.postgresql.models.finance_assets import (
     AssetMovementRevisionModel,
     AssetPositionModel,
 )
+from infra.postgresql.models.finance_attachments import FinanceAttachmentModel
 from infra.postgresql.schemas.finance import FinanceTransactionSnapshotSchema
 from infra.postgresql.schemas.finance_assets import AssetDraftSnapshot, AssetRevisionSnapshot
 
@@ -51,21 +53,6 @@ class AssetDatabaseStorage(AssetStorage):
             venue=row.venue,
             annual_rate=row.annual_rate,
             matures_on=row.matures_on,
-        )
-
-    @staticmethod
-    def _movement(row: AssetMovementModel) -> AssetMovement:
-        return AssetMovement(
-            id=row.id,
-            request_id=row.request_id,
-            draft=row.draft.value,
-            rate_set_id=row.rate_set_id,
-            transaction_id=row.transaction_id,
-            source=row.source,
-            created_at=row.created_at,
-            changed_at=row.changed_at,
-            version=row.version,
-            deleted=row.deleted,
         )
 
     async def list_locations(self, *, owner_username: str) -> list[AssetLocation]:
@@ -229,36 +216,44 @@ class AssetDatabaseStorage(AssetStorage):
         ).one()
         return self._position(row)
 
-    async def list_movements(self, *, owner_username: str, end: date | None) -> list[AssetMovement]:
-        query = (
-            select(AssetMovementModel)
+    @staticmethod
+    def _movement_attachment_count() -> ScalarSelect[int]:
+        return (
+            select(func.count(FinanceAttachmentModel.file_id))
+            .where(FinanceAttachmentModel.movement_id == AssetMovementModel.id)
+            .correlate(AssetMovementModel)
+            .scalar_subquery()
+        )
+
+    def _movement_query(self, owner_username: str) -> Select[AssetMovementModel, int]:
+        return (
+            select(AssetMovementModel, self._movement_attachment_count())
             .join(FinanceTrackerModel)
             .where(FinanceTrackerModel.owner_username == owner_username)
+            .execution_options(populate_existing=True)
         )
+
+    async def list_movements(self, *, owner_username: str, end: date | None) -> list[AssetMovement]:
+        query = self._movement_query(owner_username)
         if end is not None:
             query = query.where(AssetMovementModel.on_date <= end)
-        rows = await self.session.scalars(
+        rows = await self.session.execute(
             query.order_by(
                 AssetMovementModel.on_date,
                 AssetMovementModel.created_at,
                 AssetMovementModel.id,
             ),
         )
-        return [self._movement(row) for row in rows]
+        return [movement.to_domain_schema(count) for movement, count in rows]
 
     async def get_movement(self, *, owner_username: str, movement_id: str) -> AssetMovement:
-        row = await self.session.scalar(
-            select(AssetMovementModel)
-            .join(FinanceTrackerModel)
-            .where(
-                FinanceTrackerModel.owner_username == owner_username,
-                AssetMovementModel.id == movement_id,
-            )
-            .execution_options(populate_existing=True),
+        result = await self.session.execute(
+            self._movement_query(owner_username).where(AssetMovementModel.id == movement_id),
         )
+        row = result.one_or_none()
         if row is None:
             raise FinanceNotFoundError
-        return self._movement(row)
+        return row[0].to_domain_schema(row[1])
 
     async def revisions(
         self,
@@ -275,8 +270,8 @@ class AssetDatabaseStorage(AssetStorage):
         return [row.value for row in rows]
 
     async def original(self, *, tracker_id: str, request_id: UUID) -> AssetMovement | None:
-        snapshot = await self.session.scalar(
-            select(AssetMovementRevisionModel.snapshot)
+        result = await self.session.execute(
+            select(AssetMovementRevisionModel.snapshot, self._movement_attachment_count())
             .join(AssetMovementModel)
             .where(
                 AssetMovementModel.tracker_id == tracker_id,
@@ -284,7 +279,8 @@ class AssetDatabaseStorage(AssetStorage):
                 AssetMovementRevisionModel.version == 1,
             ),
         )
-        return snapshot.value if snapshot else None
+        row = result.one_or_none()
+        return row[0].to_domain_schema(row[1]) if row else None
 
     async def insert_movement(
         self,

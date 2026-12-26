@@ -1,20 +1,29 @@
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, StringConstraints
 
 from core.finance.enums import (
     FinanceCurrency,
     FinanceKind,
+    FinanceProductUnit,
     FinanceRevisionAction,
     FinanceSource,
     FinanceStatisticsCurrency,
     FinanceStatisticsGranularity,
     FinanceStatisticsPeriod,
+    FinanceTaxMode,
 )
 from core.finance.schemas import (
+    CATEGORY_NAME_MAX_LENGTH,
+    TRANSACTION_DESCRIPTION_MAX_LENGTH,
     Amount,
     FinanceMonth,
+    FinanceProduct,
+    FinanceReceipt,
+    FinanceReceiptItem,
+    FinanceReceiptTax,
     FinanceRevisions,
     FinanceStatistics,
     FinanceStatisticsResult,
@@ -25,7 +34,8 @@ from core.finance.schemas import (
     FinanceTransfers,
 )
 from core.i18n.enums import LanguageEnum
-from entrypoints.litestar.api.schemas import CamelCaseSchema
+from entrypoints.litestar.api.schemas import CamelCaseSchema, RootSchema
+from infra.config.constants import constants
 
 
 class EnsureFinanceMonthRequest(CamelCaseSchema):
@@ -60,7 +70,7 @@ class CreateFinanceCategoryRequest(CamelCaseSchema):
         examples=["expense"],
     )
     name: str = Field(
-        max_length=255,
+        max_length=CATEGORY_NAME_MAX_LENGTH,
         description="User-defined finance category name.",
         examples=["Groceries"],
     )
@@ -72,7 +82,7 @@ class CreateFinanceCategoryRequest(CamelCaseSchema):
 
 class UpdateFinanceCategoryRequest(CamelCaseSchema):
     name: str = Field(
-        max_length=255,
+        max_length=CATEGORY_NAME_MAX_LENGTH,
         description="User-defined finance category name.",
         examples=["Groceries"],
     )
@@ -182,7 +192,7 @@ class FinanceMonthResponse(CamelCaseSchema):
     )
 
     @classmethod
-    def from_domain(cls, month: FinanceMonth) -> FinanceMonthResponse:
+    def from_domain_schema(cls, month: FinanceMonth) -> FinanceMonthResponse:
         transfers = month.transfers.get(month.currency, FinanceTransfers.empty())
         return cls(
             contributions=transfers.contributions,
@@ -204,7 +214,154 @@ class FinanceMonthResponse(CamelCaseSchema):
         )
 
 
-class FinanceTransactionRequest(CamelCaseSchema):
+class FinanceProductFields(CamelCaseSchema):
+    name: str = Field(
+        min_length=1,
+        max_length=constants.finance.receipt_limits.max_product_name_length,
+        description="Product name as entered on the receipt.",
+        examples=["Milk"],
+    )
+    barcode: str = Field(
+        max_length=constants.finance.receipt_limits.max_barcode_length,
+        description="Barcode including leading zeros or blank if unknown.",
+        examples=["0012345"],
+    )
+    unit: FinanceProductUnit = Field(
+        description="Unit of measure or blank if unknown.",
+        examples=["l"],
+    )
+    unit_price: str = Field(
+        description="Price per unit before discounts in the original currency, or blank.",
+        examples=["2.50"],
+    )
+
+
+class FinanceProductResponse(FinanceProductFields):
+    currency: FinanceCurrency = Field(description="Purchase currency.", examples=["USD"])
+
+
+class FinanceProductsResponse(CamelCaseSchema):
+    products: list[FinanceProductResponse] = Field(
+        description="Recent products matching the query.",
+    )
+
+    @classmethod
+    def from_domain_schema(cls, products: list[FinanceProduct]) -> FinanceProductsResponse:
+        return cls(
+            products=[FinanceProductResponse.model_validate(product) for product in products],
+        )
+
+
+class FinanceReceiptItemSchema(FinanceProductFields):
+    quantity: str = Field(
+        description="Positive decimal up to six places. Required with a unit or unit price.",
+        examples=["1.5"],
+    )
+    amount: str = Field(
+        description=(
+            "Gross amount before discounts. If quantity and unitPrice are supplied, "
+            "their product must round half up to this amount in the original currency."
+        ),
+        examples=["3.75"],
+    )
+    discount: str = Field(
+        description="Discount in original currency from zero to this line's gross amount.",
+        examples=["0.25"],
+    )
+    category_id: str = Field(
+        description="Expense category snapshot in this month or blank to inherit the parent.",
+        examples=[""],
+    )
+
+    def to_domain_schema(self) -> FinanceReceiptItem:
+        return FinanceReceiptItem(
+            name=self.name,
+            barcode=self.barcode,
+            unit=self.unit,
+            quantity=self.quantity,
+            unit_price=self.unit_price,
+            amount=self.amount,
+            discount=self.discount,
+            category_id=self.category_id,
+        )
+
+
+class FinanceReceiptTaxSchema(CamelCaseSchema):
+    name: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            max_length=constants.finance.receipt_limits.max_tax_name_length,
+        ),
+    ] = Field(description="Tax label, trimmed. May be blank.", examples=["Sales tax"])
+    mode: FinanceTaxMode = Field(
+        description="Fixed amount in the original currency or a percentage.",
+        examples=["percent"],
+    )
+    value: str = Field(
+        description=(
+            "Positive decimal string. Amounts use the original currency precision. "
+            "Percentages allow up to four decimal places and cannot exceed 100."
+        ),
+        examples=["7.25"],
+    )
+    included: bool = Field(
+        strict=True,
+        description="True if the tax is already included in the discounted price.",
+        examples=[False],
+    )
+
+    def to_domain_schema(self) -> FinanceReceiptTax:
+        return FinanceReceiptTax(
+            name=self.name,
+            mode=self.mode,
+            value=self.value,
+            included=self.included,
+        )
+
+
+class FinanceUntaxedReceiptRequest(CamelCaseSchema):
+    items: list[FinanceReceiptItemSchema] = Field(
+        min_length=1,
+        max_length=constants.finance.receipt_limits.max_items,
+        description="Ordered receipt items. Earlier items win equal discount and tax remainders.",
+    )
+    discount: str = Field(
+        description=(
+            "Whole-receipt discount in original currency after line discounts. "
+            "Apportioned proportionally by largest remainder."
+        ),
+        examples=["0.10"],
+    )
+
+    def to_domain_schema(self) -> FinanceReceipt:
+        return FinanceReceipt(
+            items=[item.to_domain_schema() for item in self.items],
+            discount=self.discount,
+            taxes=[],
+        )
+
+
+class FinanceReceiptSchema(FinanceUntaxedReceiptRequest):
+    taxes: list[FinanceReceiptTaxSchema] = Field(
+        max_length=constants.finance.receipt_limits.max_taxes,
+        description=(
+            "Ordered taxes on the positive total after discounts. "
+            "Each added rate applies independently. Included rates share the price left after "
+            "fixed included taxes. Round each tax half up in the original currency. "
+            "Included taxes cannot exceed the discounted total."
+        ),
+    )
+
+    def to_domain_schema(self) -> FinanceReceipt:
+        return FinanceReceipt(
+            items=[item.to_domain_schema() for item in self.items],
+            discount=self.discount,
+            taxes=[tax.to_domain_schema() for tax in self.taxes],
+        )
+
+
+class FinanceTransactionFields(CamelCaseSchema):
     category_id: str = Field(
         description="Category snapshot id in this finance month (not the cross-month stableId).",
         examples=["4e92d4de561f4bc7a3eed227868952db"],
@@ -227,13 +384,21 @@ class FinanceTransactionRequest(CamelCaseSchema):
         examples=["2026-10-18T09:00:00Z"],
     )
     description: str = Field(
-        max_length=2000,
-        description="Transaction note, up to 2000 characters.",
+        max_length=TRANSACTION_DESCRIPTION_MAX_LENGTH,
+        description="Transaction note.",
         examples=["Weekly groceries"],
     )
 
-    def to_domain_schema(self) -> FinanceTransactionDraft:
+    def to_domain_schema(
+        self,
+        *,
+        receipt: FinanceReceiptSchema | FinanceUntaxedReceiptRequest | None,
+        keep_receipt: bool,
+    ) -> FinanceTransactionDraft:
         return FinanceTransactionDraft(
+            receipt_limits=constants.finance.receipt_limits,
+            receipt=receipt.to_domain_schema() if receipt is not None else None,
+            keep_receipt=keep_receipt,
             category_id=self.category_id,
             amount=Amount(self.amount),
             currency=self.currency,
@@ -242,14 +407,24 @@ class FinanceTransactionRequest(CamelCaseSchema):
         )
 
 
-class FinanceTransactionUpdateRequest(FinanceTransactionRequest):
-    version: int = Field(
+class FinanceTransactionWithReceipt(FinanceTransactionFields):
+    receipt: FinanceReceiptSchema | FinanceUntaxedReceiptRequest | None = Field(
         description=(
-            "Optimistic concurrency version. Send the latest returned version; "
-            "stale versions produce HTTP 409."
+            "Expense receipt. The amount must equal gross less discounts plus added taxes. "
+            "Omit taxes for an untaxed receipt. Omit receipt on update to keep existing "
+            "details, or send null to remove them."
         ),
-        examples=[2],
     )
+
+
+class FinanceTransactionRequest(
+    RootSchema[FinanceTransactionFields | FinanceTransactionWithReceipt],
+):
+    def to_domain_schema(self) -> FinanceTransactionDraft:
+        receipt = (
+            self.root.receipt if isinstance(self.root, FinanceTransactionWithReceipt) else None
+        )
+        return self.root.to_domain_schema(receipt=receipt, keep_receipt=False)
 
 
 class FinanceVersionRequest(CamelCaseSchema):
@@ -262,7 +437,28 @@ class FinanceVersionRequest(CamelCaseSchema):
     )
 
 
+class FinanceTransactionEdit(FinanceTransactionFields, FinanceVersionRequest):
+    pass
+
+
+class FinanceTransactionReceiptEdit(FinanceTransactionWithReceipt, FinanceVersionRequest):
+    pass
+
+
+class FinanceTransactionUpdateRequest(
+    RootSchema[FinanceTransactionEdit | FinanceTransactionReceiptEdit],
+):
+    def to_domain_schema(self) -> FinanceTransactionDraft:
+        if isinstance(self.root, FinanceTransactionReceiptEdit):
+            return self.root.to_domain_schema(receipt=self.root.receipt, keep_receipt=False)
+        return self.root.to_domain_schema(receipt=None, keep_receipt=True)
+
+
 class FinanceTransactionResponse(CamelCaseSchema):
+    receipt: FinanceReceiptSchema | None = Field(
+        description="Itemized expense receipt when supplied.",
+    )
+    attachment_count: int = Field(description="Number of private attachments.", examples=[1])
     allows_direct_changes: bool = Field(
         description="Whether this budget entry can be edited directly during its writable period.",
         examples=[True],
@@ -321,7 +517,7 @@ class FinanceTransactionResponse(CamelCaseSchema):
         examples=["2026-10-18T09:00:00Z"],
     )
     description: str = Field(
-        description="Transaction note, up to 2000 characters.",
+        description="Transaction note.",
         examples=["Weekly groceries"],
     )
     rate_effective_on: date = Field(
@@ -338,7 +534,7 @@ class FinanceTransactionResponse(CamelCaseSchema):
     deleted: bool = Field(description="Whether this transaction is soft deleted.", examples=[False])
 
     @classmethod
-    def from_domain(cls, transaction: FinanceTransaction) -> FinanceTransactionResponse:
+    def from_domain_schema(cls, transaction: FinanceTransaction) -> FinanceTransactionResponse:
         return cls.model_validate(transaction)
 
 
@@ -348,11 +544,12 @@ class FinanceTransactionsResponse(CamelCaseSchema):
     )
 
     @classmethod
-    def from_domain(cls, transactions: FinanceTransactions) -> FinanceTransactionsResponse:
+    def from_domain_schema(cls, transactions: FinanceTransactions) -> FinanceTransactionsResponse:
         return cls.model_validate(transactions)
 
 
 class FinanceTransactionSnapshotSchema(CamelCaseSchema):
+    receipt: FinanceReceiptSchema | None = Field(description="Receipt before this change.")
     category_id: str | None = Field(
         description=("Month category snapshot identifier; null after permanent category deletion."),
         examples=["4e92d4de561f4bc7a3eed227868952db"],
@@ -405,7 +602,7 @@ class FinanceRevisionResponse(CamelCaseSchema):
     )
 
     @classmethod
-    def from_domain(cls, revision: FinanceTransactionRevision) -> FinanceRevisionResponse:
+    def from_domain_schema(cls, revision: FinanceTransactionRevision) -> FinanceRevisionResponse:
         return cls.model_validate(revision)
 
 
@@ -415,7 +612,7 @@ class FinanceRevisionsResponse(CamelCaseSchema):
     )
 
     @classmethod
-    def from_domain(cls, revisions: FinanceRevisions) -> FinanceRevisionsResponse:
+    def from_domain_schema(cls, revisions: FinanceRevisions) -> FinanceRevisionsResponse:
         return cls.model_validate(revisions)
 
 
@@ -593,7 +790,7 @@ class FinanceStatisticsResponse(CamelCaseSchema):
     )
 
     @classmethod
-    def from_domain(cls, statistics: FinanceStatistics) -> FinanceStatisticsResponse:
+    def from_domain_schema(cls, statistics: FinanceStatistics) -> FinanceStatisticsResponse:
         return cls(
             budget_rate_effective_on=statistics.budget_rate_effective_on,
             period=statistics.period,
@@ -611,7 +808,7 @@ class FinanceStatisticsResponse(CamelCaseSchema):
             previous_net=statistics.previous_net,
             uncategorized_income=statistics.uncategorized_income,
             uncategorized_expense=statistics.uncategorized_expense,
-            monthly=FinanceMonthResponse.from_domain(statistics.monthly)
+            monthly=FinanceMonthResponse.from_domain_schema(statistics.monthly)
             if statistics.monthly is not None
             else None,
         )
@@ -627,8 +824,10 @@ class FinanceStatisticsResultResponse(CamelCaseSchema):
     )
 
     @classmethod
-    def from_domain(cls, result: FinanceStatisticsResult) -> FinanceStatisticsResultResponse:
+    def from_domain_schema(cls, result: FinanceStatisticsResult) -> FinanceStatisticsResultResponse:
         return cls(
             currency=result.currency,
-            reports=[FinanceStatisticsResponse.from_domain(report) for report in result.reports],
+            reports=[
+                FinanceStatisticsResponse.from_domain_schema(report) for report in result.reports
+            ],
         )

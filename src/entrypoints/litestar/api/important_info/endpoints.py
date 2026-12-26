@@ -33,8 +33,8 @@ class ImportantInfoApiController(Controller):
     path = "/important-info"
     tags = ["important info"]
     response_headers = {
-        constants.knowledge_files.cache_control_header_name: (
-            constants.knowledge_files.no_store_header_value
+        constants.private_response.cache_control_header_name: (
+            constants.private_response.no_store_header_value
         ),
     }
 

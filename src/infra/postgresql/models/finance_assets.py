@@ -8,6 +8,7 @@ from sqlalchemy_dev_utils.types.datetime import UTCDateTime
 from sqlalchemy_dev_utils.types.pydantic import PydanticType
 
 from core.finance.assets.enums import AssetMovementKind, AssetPositionKind, AssetSource
+from core.finance.assets.schemas import AssetMovement
 from core.finance.enums import FinanceCurrency
 from infra.postgresql.models.base import BaseModel, TableArgs
 from infra.postgresql.models.finance import (
@@ -79,6 +80,21 @@ class AssetMovementModel(AssetTrackerMixin, HexUuidIDMixin, BaseModel):
     deleted: Mapped[bool]
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+    def to_domain_schema(self, attachment_count: int) -> AssetMovement:
+        return AssetMovement(
+            attachment_count=attachment_count,
+            id=self.id,
+            request_id=self.request_id,
+            draft=self.draft.value,
+            rate_set_id=self.rate_set_id,
+            transaction_id=self.transaction_id,
+            source=self.source,
+            created_at=self.created_at,
+            changed_at=self.changed_at,
+            version=self.version,
+            deleted=self.deleted,
+        )
 
     @declared_attr.directive
     @classmethod

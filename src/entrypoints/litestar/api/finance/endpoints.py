@@ -17,6 +17,7 @@ from core.finance.schemas import (
     HistoricalFinanceRevisionsParams,
     ListFinanceTransactionsParams,
     ListHistoricalFinanceTransactionsParams,
+    SearchFinanceProductsParams,
     SetFinanceCategoryArchivedParams,
     SetFinanceTransactionDeletedParams,
     UpdateFinanceCategoryParams,
@@ -25,6 +26,7 @@ from core.finance.schemas import (
 )
 from core.finance.use_cases import FinanceUseCase
 from entrypoints.litestar.api.finance.assets.endpoints import FinanceAssetsController
+from entrypoints.litestar.api.finance.attachments.endpoints import FinanceAttachmentsController
 from entrypoints.litestar.api.finance.dependencies import (
     provide_archive_category_params,
     provide_create_category_params,
@@ -44,6 +46,7 @@ from entrypoints.litestar.api.finance.dependencies import (
     provide_historical_update_transaction_params,
     provide_list_transactions_params,
     provide_opening_balance_params,
+    provide_product_search,
     provide_restore_category_params,
     provide_restore_transaction_params,
     provide_statistics_params,
@@ -53,6 +56,7 @@ from entrypoints.litestar.api.finance.dependencies import (
 )
 from entrypoints.litestar.api.finance.schemas import (
     FinanceMonthResponse,
+    FinanceProductsResponse,
     FinanceRevisionsResponse,
     FinanceStatisticsResultResponse,
     FinanceTransactionResponse,
@@ -66,10 +70,29 @@ class FinanceApiController(Controller):
     tags = ["finance"]
     dependencies = {"month_context": Provide(provide_finance_context)}
     response_headers = {
-        constants.knowledge_files.cache_control_header_name: (
-            constants.knowledge_files.no_store_header_value
+        constants.private_response.cache_control_header_name: (
+            constants.private_response.no_store_header_value
         ),
     }
+
+    @get(
+        "/products",
+        dependencies={"params": Provide(provide_product_search, sync_to_thread=False)},
+        opt={"pat_permissions": ("workspace.finance.read",), "error_statuses": (400,)},
+        description=(
+            f"Return up to {constants.finance.product_search_limit} products from the owner's "
+            "non-deleted purchases. Exact barcode "
+            "matches precede partial matches, with the latest matching purchase per barcode "
+            "or name first. Personal API token permissions: workspace.finance.read."
+        ),
+        summary="Search previously purchased products",
+    )
+    async def products(
+        self,
+        use_case: FromDishka[FinanceUseCase],
+        params: NamedDependency[SearchFinanceProductsParams],
+    ) -> FinanceProductsResponse:
+        return FinanceProductsResponse.from_domain_schema(await use_case.products(params))
 
     @post(
         "/current-month/ensure",
@@ -89,7 +112,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[EnsureFinanceMonthParams],
     ) -> FinanceMonthResponse:
-        return FinanceMonthResponse.from_domain(await use_case.ensure_month(params))
+        return FinanceMonthResponse.from_domain_schema(await use_case.ensure_month(params))
 
     @get(
         "/current-month",
@@ -108,7 +131,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         month_context: NamedDependency[FinanceMonthParams],
     ) -> FinanceMonthResponse:
-        return FinanceMonthResponse.from_domain(await use_case.get_month(month_context))
+        return FinanceMonthResponse.from_domain_schema(await use_case.get_month(month_context))
 
     @put(
         "/current-month/opening-balance",
@@ -126,7 +149,9 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[UpdateOpeningBalanceParams],
     ) -> FinanceMonthResponse:
-        return FinanceMonthResponse.from_domain(await use_case.update_opening_balance(params))
+        return FinanceMonthResponse.from_domain_schema(
+            await use_case.update_opening_balance(params),
+        )
 
     @post(
         "/current-month/currency-changes",
@@ -145,7 +170,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[ChangeFinanceCurrencyParams],
     ) -> FinanceMonthResponse:
-        return FinanceMonthResponse.from_domain(await use_case.change_currency(params))
+        return FinanceMonthResponse.from_domain_schema(await use_case.change_currency(params))
 
     @post(
         "/current-month/categories",
@@ -165,7 +190,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[CreateFinanceCategoryParams],
     ) -> FinanceMonthResponse:
-        return FinanceMonthResponse.from_domain(await use_case.create_category(params))
+        return FinanceMonthResponse.from_domain_schema(await use_case.create_category(params))
 
     @put(
         "/current-month/categories/{category_id:str}",
@@ -184,7 +209,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[UpdateFinanceCategoryParams],
     ) -> FinanceMonthResponse:
-        return FinanceMonthResponse.from_domain(await use_case.update_category(params))
+        return FinanceMonthResponse.from_domain_schema(await use_case.update_category(params))
 
     @delete(
         "/current-month/categories/{category_id:str}",
@@ -202,7 +227,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[SetFinanceCategoryArchivedParams],
     ) -> FinanceMonthResponse:
-        return FinanceMonthResponse.from_domain(await use_case.set_category_archived(params))
+        return FinanceMonthResponse.from_domain_schema(await use_case.set_category_archived(params))
 
     @delete(
         "/current-month/categories/{category_id:str}/permanent",
@@ -222,7 +247,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[DeleteFinanceCategoryParams],
     ) -> FinanceMonthResponse:
-        return FinanceMonthResponse.from_domain(await use_case.delete_category(params))
+        return FinanceMonthResponse.from_domain_schema(await use_case.delete_category(params))
 
     @post(
         "/current-month/categories/{category_id:str}/restore",
@@ -240,7 +265,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[SetFinanceCategoryArchivedParams],
     ) -> FinanceMonthResponse:
-        return FinanceMonthResponse.from_domain(await use_case.set_category_archived(params))
+        return FinanceMonthResponse.from_domain_schema(await use_case.set_category_archived(params))
 
     @get(
         "/current-month/transactions",
@@ -260,7 +285,9 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[ListFinanceTransactionsParams],
     ) -> FinanceTransactionsResponse:
-        return FinanceTransactionsResponse.from_domain(await use_case.list_transactions(params))
+        return FinanceTransactionsResponse.from_domain_schema(
+            await use_case.list_transactions(params),
+        )
 
     @post(
         "/current-month/transactions",
@@ -280,7 +307,9 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[CreateFinanceTransactionParams],
     ) -> FinanceTransactionResponse:
-        return FinanceTransactionResponse.from_domain(await use_case.create_transaction(params))
+        return FinanceTransactionResponse.from_domain_schema(
+            await use_case.create_transaction(params),
+        )
 
     @put(
         "/current-month/transactions/{transaction_id:str}",
@@ -302,7 +331,9 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[UpdateFinanceTransactionParams],
     ) -> FinanceTransactionResponse:
-        return FinanceTransactionResponse.from_domain(await use_case.update_transaction(params))
+        return FinanceTransactionResponse.from_domain_schema(
+            await use_case.update_transaction(params),
+        )
 
     @delete(
         "/current-month/transactions/{transaction_id:str}",
@@ -324,7 +355,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[SetFinanceTransactionDeletedParams],
     ) -> FinanceTransactionResponse:
-        return FinanceTransactionResponse.from_domain(
+        return FinanceTransactionResponse.from_domain_schema(
             await use_case.set_transaction_deleted(params),
         )
 
@@ -348,7 +379,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[SetFinanceTransactionDeletedParams],
     ) -> FinanceTransactionResponse:
-        return FinanceTransactionResponse.from_domain(
+        return FinanceTransactionResponse.from_domain_schema(
             await use_case.set_transaction_deleted(params),
         )
 
@@ -371,7 +402,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[FinanceTransactionRevisionsParams],
     ) -> FinanceRevisionsResponse:
-        return FinanceRevisionsResponse.from_domain(await use_case.revisions(params))
+        return FinanceRevisionsResponse.from_domain_schema(await use_case.revisions(params))
 
     @get(
         "/months/{year:int}/{month:int}",
@@ -391,7 +422,9 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         historical_context: NamedDependency[FinanceHistoricalMonthParams],
     ) -> FinanceMonthResponse:
-        return FinanceMonthResponse.from_domain(await use_case.historical_month(historical_context))
+        return FinanceMonthResponse.from_domain_schema(
+            await use_case.historical_month(historical_context),
+        )
 
     @post(
         "/months/{year:int}/{month:int}/ensure",
@@ -416,7 +449,9 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[EnsureHistoricalFinanceMonthParams],
     ) -> FinanceMonthResponse:
-        return FinanceMonthResponse.from_domain(await use_case.ensure_historical_month(params))
+        return FinanceMonthResponse.from_domain_schema(
+            await use_case.ensure_historical_month(params),
+        )
 
     @get(
         "/months/{year:int}/{month:int}/transactions",
@@ -438,7 +473,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[ListHistoricalFinanceTransactionsParams],
     ) -> FinanceTransactionsResponse:
-        return FinanceTransactionsResponse.from_domain(
+        return FinanceTransactionsResponse.from_domain_schema(
             await use_case.historical_transactions(params),
         )
 
@@ -461,7 +496,9 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[HistoricalFinanceRevisionsParams],
     ) -> FinanceRevisionsResponse:
-        return FinanceRevisionsResponse.from_domain(await use_case.historical_revisions(params))
+        return FinanceRevisionsResponse.from_domain_schema(
+            await use_case.historical_revisions(params),
+        )
 
     @post(
         "/months/{year:int}/{month:int}/transactions",
@@ -487,7 +524,9 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[CreateFinanceTransactionParams],
     ) -> FinanceTransactionResponse:
-        return FinanceTransactionResponse.from_domain(await use_case.create_transaction(params))
+        return FinanceTransactionResponse.from_domain_schema(
+            await use_case.create_transaction(params),
+        )
 
     @put(
         "/months/{year:int}/{month:int}/transactions/{transaction_id:str}",
@@ -502,8 +541,10 @@ class FinanceApiController(Controller):
         },
         description=(
             "Replace a transaction in the selected historical month. Send its "
-            "latest version; a stale version returns 409. A revision is "
-            "retained.\n\nPersonal API token permissions: workspace.finance.update."
+            "latest version. A stale version returns 409. Closed entries allow only receipt "
+            "additions or edits preserving all other fields and category totals. Use an empty "
+            "categoryId if the original category was deleted. A revision is retained.\n\n"
+            "Personal API token permissions: workspace.finance.update."
         ),
         summary="Historical update transaction",
     )
@@ -512,7 +553,9 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[UpdateFinanceTransactionParams],
     ) -> FinanceTransactionResponse:
-        return FinanceTransactionResponse.from_domain(await use_case.update_transaction(params))
+        return FinanceTransactionResponse.from_domain_schema(
+            await use_case.update_transaction(params),
+        )
 
     @delete(
         "/months/{year:int}/{month:int}/transactions/{transaction_id:str}",
@@ -537,7 +580,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[SetFinanceTransactionDeletedParams],
     ) -> FinanceTransactionResponse:
-        return FinanceTransactionResponse.from_domain(
+        return FinanceTransactionResponse.from_domain_schema(
             await use_case.set_transaction_deleted(params),
         )
 
@@ -564,7 +607,7 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[SetFinanceTransactionDeletedParams],
     ) -> FinanceTransactionResponse:
-        return FinanceTransactionResponse.from_domain(
+        return FinanceTransactionResponse.from_domain_schema(
             await use_case.set_transaction_deleted(params),
         )
 
@@ -588,7 +631,10 @@ class FinanceApiController(Controller):
         use_case: FromDishka[FinanceUseCase],
         params: NamedDependency[FinanceStatisticsParams],
     ) -> FinanceStatisticsResultResponse:
-        return FinanceStatisticsResultResponse.from_domain(await use_case.statistics(params))
+        return FinanceStatisticsResultResponse.from_domain_schema(await use_case.statistics(params))
 
 
-api_router = DishkaRouter("", route_handlers=[FinanceApiController, FinanceAssetsController])
+api_router = DishkaRouter(
+    "",
+    route_handlers=[FinanceApiController, FinanceAssetsController, FinanceAttachmentsController],
+)

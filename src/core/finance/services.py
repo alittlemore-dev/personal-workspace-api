@@ -279,9 +279,12 @@ class FinanceStatisticsService:
             )
             else None
         )
-        current_facts = [
-            fact for fact in facts if window.contains(fact.occurred_at) and not fact.category_id
-        ]
+        uncategorized = {kind: Decimal(0) for kind in FinanceKind}
+        for fact in facts:
+            if window.contains(fact.occurred_at):
+                for share in fact.shares:
+                    if not share.category_id:
+                        uncategorized[fact.kind] += share.amount
         income = self.breakdown(
             kind=FinanceKind.INCOME,
             currency=currency,
@@ -308,18 +311,8 @@ class FinanceStatisticsService:
             expense=expense,
             net=Amount(income.actual - expense.actual).rounded(currency),
             previous_net=Amount(income.previous - expense.previous).rounded(currency),
-            uncategorized_income=Amount(
-                sum(
-                    (fact.amount for fact in current_facts if fact.kind == FinanceKind.INCOME),
-                    Amount(0),
-                ),
-            ).rounded(currency),
-            uncategorized_expense=Amount(
-                sum(
-                    (fact.amount for fact in current_facts if fact.kind == FinanceKind.EXPENSE),
-                    Amount(0),
-                ),
-            ).rounded(currency),
+            uncategorized_income=Amount(uncategorized[FinanceKind.INCOME]).rounded(currency),
+            uncategorized_expense=Amount(uncategorized[FinanceKind.EXPENSE]).rounded(currency),
             monthly=monthly,
             budget_rate_effective_on=budget_rate.effective_on
             if monthly is not None and budget_rate is not None and currency != month.currency
@@ -367,28 +360,20 @@ class FinanceStatisticsService:
     ) -> FinanceStatisticsHistoryBreakdown:
         names: dict[str, tuple[date, str]] = {}
         totals_by_category: list[dict[str, Amount] | None] = []
+        total_amounts: list[Amount | None] = []
         for bucket in buckets:
             if bucket is None:
                 totals_by_category.append(None)
+                total_amounts.append(None)
                 continue
-            totals: dict[str, Amount] = {}
-            for fact in bucket:
-                if fact.kind != kind:
-                    continue
-                category_id = fact.category_id
-                totals[category_id] = Amount(totals.get(category_id, Amount(0)) + fact.amount)
-                before = names.get(category_id)
-                if before is None or fact.category_period >= before[0]:
-                    names[category_id] = (fact.category_period, fact.category_name)
-            totals_by_category.append(totals)
+            facts = [fact for fact in bucket if fact.kind == kind]
+            totals_by_category.append(self.category_totals(facts, names))
+            total_amounts.append(
+                Amount(sum((fact.amount for fact in facts), Amount(0))).rounded(currency),
+            )
 
         return FinanceStatisticsHistoryBreakdown(
-            total_amounts=[
-                Amount(sum(totals.values(), Amount(0))).rounded(currency)
-                if totals is not None
-                else None
-                for totals in totals_by_category
-            ],
+            total_amounts=total_amounts,
             categories=[
                 FinanceStatisticsHistoryCategory(
                     id=category_id,
@@ -406,6 +391,21 @@ class FinanceStatisticsService:
                 )
             ],
         )
+
+    def category_totals(
+        self,
+        facts: list[FinanceStatisticsFact],
+        names: dict[str, tuple[date, str]],
+    ) -> dict[str, Amount]:
+        amounts: dict[str, Amount] = {}
+        for fact in facts:
+            for share in fact.shares:
+                key = share.category_id
+                amounts[key] = Amount(amounts.get(key, Amount(0)) + share.amount)
+                before = names.get(key)
+                if before is None or share.category_period >= before[0]:
+                    names[key] = (share.category_period, share.category_name)
+        return amounts
 
     def breakdown(
         self,
@@ -430,15 +430,8 @@ class FinanceStatisticsService:
                 Amount(0),
             ),
         ).rounded(currency)
-        by_category: dict[str, Amount] = {}
         names: dict[str, tuple[date, str]] = {}
-        for fact in current:
-            by_category[fact.category_id] = Amount(
-                by_category.get(fact.category_id, Amount(0)) + fact.amount,
-            )
-            before = names.get(fact.category_id)
-            if before is None or fact.category_period >= before[0]:
-                names[fact.category_id] = (fact.category_period, fact.category_name)
+        by_category = self.category_totals(current, names)
         categories = [
             FinanceStatisticsCategory(
                 id=category_id,

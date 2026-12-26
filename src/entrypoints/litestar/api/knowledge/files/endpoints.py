@@ -8,8 +8,8 @@ from litestar.di import (
 )
 from litestar.response import Stream
 
+from core.files.clients import PrivateFileObjectCleaner
 from core.files.exceptions import InvalidFileDataError
-from core.knowledge.files.clients import KnowledgeFileObjectCleaner
 from core.knowledge.files.schemas import (
     DeleteKnowledgeAttachmentParams,
     DeletePersonPhotoParams,
@@ -19,6 +19,7 @@ from core.knowledge.files.schemas import (
     UploadKnowledgeAttachmentParams,
 )
 from core.knowledge.files.use_cases import KnowledgeFilesUseCase
+from entrypoints.litestar.api.files.post_commit import register_private_object_cleanup
 from entrypoints.litestar.api.knowledge.files.dependencies import (
     provide_delete_attachment_params,
     provide_delete_person_photo_params,
@@ -28,7 +29,6 @@ from entrypoints.litestar.api.knowledge.files.dependencies import (
     provide_upload_attachment_params,
     provide_upload_editor_image_params,
 )
-from entrypoints.litestar.api.knowledge.files.post_commit import register_knowledge_object_cleanup
 from entrypoints.litestar.api.knowledge.files.responses import (
     KNOWLEDGE_CONTENT_OPENAPI_RESPONSE,
     build_knowledge_file_content_response,
@@ -48,8 +48,8 @@ class KnowledgeFilesApiController(Controller):
     path = "/knowledge"
     tags = ["knowledge files"]
     response_headers = {
-        constants.knowledge_files.cache_control_header_name: (
-            constants.knowledge_files.no_store_header_value
+        constants.private_response.cache_control_header_name: (
+            constants.private_response.no_store_header_value
         ),
     }
 
@@ -84,7 +84,7 @@ class KnowledgeFilesApiController(Controller):
             ),
         ],
         use_case: FromDishka[KnowledgeFilesUseCase],
-        object_cleaner: FromDishka[KnowledgeFileObjectCleaner],
+        object_cleaner: FromDishka[PrivateFileObjectCleaner],
         post_commit_actions: FromDishka[PostCommitActions],
         params: NamedDependency[ReplacePersonPhotoParams],
     ) -> KnowledgeFileResponseSchema:
@@ -93,7 +93,7 @@ class KnowledgeFilesApiController(Controller):
         )
         if result.file is None:
             raise InvalidFileDataError
-        register_knowledge_object_cleanup(
+        register_private_object_cleanup(
             object_names=result.object_names_to_delete,
             object_cleaner=object_cleaner,
             post_commit_actions=post_commit_actions,
@@ -115,14 +115,14 @@ class KnowledgeFilesApiController(Controller):
     async def delete_person_photo(
         self,
         use_case: FromDishka[KnowledgeFilesUseCase],
-        object_cleaner: FromDishka[KnowledgeFileObjectCleaner],
+        object_cleaner: FromDishka[PrivateFileObjectCleaner],
         post_commit_actions: FromDishka[PostCommitActions],
         params: NamedDependency[DeletePersonPhotoParams],
     ) -> None:
         result = await use_case.delete_person_photo(
             params=params,
         )
-        register_knowledge_object_cleanup(
+        register_private_object_cleanup(
             object_names=result.object_names_to_delete,
             object_cleaner=object_cleaner,
             post_commit_actions=post_commit_actions,
@@ -136,7 +136,7 @@ class KnowledgeFilesApiController(Controller):
         ),
         name="knowledge-attachment-upload-api-handler",
         status_code=status_codes.HTTP_201_CREATED,
-        request_max_body_size=constants.knowledge_files.attachment_request_max_body_size_bytes,
+        request_max_body_size=constants.files.attachment_request_max_body_size_bytes,
         dependencies={
             "params": Provide(provide_upload_attachment_params),
         },
@@ -243,14 +243,14 @@ class KnowledgeFilesApiController(Controller):
     async def delete_attachment(
         self,
         use_case: FromDishka[KnowledgeFilesUseCase],
-        object_cleaner: FromDishka[KnowledgeFileObjectCleaner],
+        object_cleaner: FromDishka[PrivateFileObjectCleaner],
         post_commit_actions: FromDishka[PostCommitActions],
         params: NamedDependency[DeleteKnowledgeAttachmentParams],
     ) -> None:
         result = await use_case.delete_attachment(
             params=params,
         )
-        register_knowledge_object_cleanup(
+        register_private_object_cleanup(
             object_names=result.object_names_to_delete,
             object_cleaner=object_cleaner,
             post_commit_actions=post_commit_actions,

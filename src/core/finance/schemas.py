@@ -1,6 +1,8 @@
-from dataclasses import dataclass
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 from typing import Self, TypedDict
 from zoneinfo import ZoneInfo
 
@@ -9,15 +11,18 @@ from core.finance.enums import (
     FinanceEventKind,
     FinanceKind,
     FinanceLimitScope,
+    FinanceProductUnit,
     FinanceRevisionAction,
     FinanceSource,
     FinanceStatisticsCurrency,
     FinanceStatisticsGranularity,
     FinanceStatisticsPeriod,
+    FinanceTaxMode,
 )
 from core.finance.exceptions import (
     FinanceConflictError,
     FinanceNotFoundError,
+    FinanceRateUnavailableError,
     InvalidFinanceDataError,
 )
 from core.i18n.enums import LanguageEnum
@@ -32,10 +37,20 @@ MONEY_QUANTUM = {
 CATEGORY_NAME_MAX_LENGTH = 255
 TRANSACTION_DESCRIPTION_MAX_LENGTH = 2000
 AMOUNT_MAX_INTEGER_DIGITS = 18
+TAX_RATE_SCALE = 10_000
+TAX_FULL_RATE = 100 * TAX_RATE_SCALE
 
 
 class Amount(Decimal):
     __slots__ = ()
+
+    @classmethod
+    def receipt_value(cls, value: str, currency: FinanceCurrency) -> Amount:
+        if not re.fullmatch(r"[0-9]{1,18}(?:[.][0-9]{1,12})?", value):
+            raise InvalidFinanceDataError
+        amount = cls(value)
+        currency.validate_money(amount, positive=False)
+        return amount
 
     def validate_range(self) -> None:
         if not self.is_finite() or self.adjusted() >= AMOUNT_MAX_INTEGER_DIGITS:
@@ -311,7 +326,12 @@ class FinanceMonth:
         by_category = {
             category.id: Amount(
                 sum(
-                    (fact.amount for fact in current if fact.category_id == category.stable_id),
+                    (
+                        share.amount
+                        for fact in current
+                        for share in fact.shares
+                        if share.category_id == category.stable_id
+                    ),
                     Amount(0),
                 ),
             )
@@ -419,12 +439,33 @@ class FinanceMonthSnapshot:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class FinanceActuals:
-    transfers: dict[FinanceCurrency, FinanceTransfers]
-    carry_correction: Amount | None
+class FinanceTransactionTotals:
     income: Amount
     expense: Amount
     by_category: dict[str, Amount]
+
+    @classmethod
+    def from_postings(cls, postings: Iterable[FinancePosting]) -> Self:
+        income = Decimal(0)
+        expense = Decimal(0)
+        by_category: dict[str, Amount] = {}
+        for posting in postings:
+            for category_id, amount in posting.amounts_by_category.items():
+                if category_id:
+                    by_category[category_id] = Amount(
+                        by_category.get(category_id, Amount(0)) + amount,
+                    )
+            if posting.kind == FinanceKind.INCOME:
+                income += posting.amount
+            else:
+                expense += posting.amount
+        return cls(income=Amount(income), expense=Amount(expense), by_category=by_category)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceActuals(FinanceTransactionTotals):
+    transfers: dict[FinanceCurrency, FinanceTransfers]
+    carry_correction: Amount | None
 
     def closing_balance(self, opening: Amount, currency: FinanceCurrency) -> Amount:
         transfers = self.transfers.get(currency, FinanceTransfers.empty())
@@ -464,12 +505,273 @@ class FinanceTracker:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceReceiptLimits:
+    max_items: int
+    max_product_name_length: int
+    max_barcode_length: int
+    max_taxes: int
+    max_tax_name_length: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceReceiptItem:
+    name: str
+    barcode: str
+    unit: FinanceProductUnit
+    quantity: str
+    unit_price: str
+    amount: str
+    discount: str
+    category_id: str
+
+    def validate(self, currency: FinanceCurrency, limits: FinanceReceiptLimits) -> None:
+        if (
+            not self.name.strip()
+            or len(self.name) > limits.max_product_name_length
+            or len(self.barcode) > limits.max_barcode_length
+            or "\x00" in self.name + self.barcode
+            or self.unit not in FinanceProductUnit
+            or (not self.quantity and (self.unit or self.unit_price))
+        ):
+            raise InvalidFinanceDataError
+        gross = Amount.receipt_value(self.amount, currency)
+        if Amount.receipt_value(self.discount, currency) > gross:
+            raise InvalidFinanceDataError
+        if self.quantity and (
+            not re.fullmatch(r"[0-9]{1,18}(?:[.][0-9]{1,6}0{0,6})?", self.quantity)
+            or Decimal(self.quantity) <= 0
+        ):
+            raise InvalidFinanceDataError
+        if self.unit_price:
+            price = Amount.receipt_value(self.unit_price, currency)
+            expected = Amount(Decimal(self.quantity) * price)
+            expected.validate_range()
+            if expected.rounded(currency) != gross:
+                raise InvalidFinanceDataError
+
+    @property
+    def subtotal(self) -> Decimal:
+        return Decimal(self.amount) - Decimal(self.discount)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceReceiptTax:
+    name: str
+    mode: FinanceTaxMode
+    value: str
+    included: bool
+
+    def validate(self, currency: FinanceCurrency, limits: FinanceReceiptLimits) -> None:
+        if len(self.name) > limits.max_tax_name_length or "\x00" in self.name:
+            raise InvalidFinanceDataError
+        if self.mode == FinanceTaxMode.MONEY:
+            amount = Amount.receipt_value(self.value, currency)
+            places = -MONEY_QUANTUM[currency].adjusted()
+            if amount <= 0 or len(self.value.partition(".")[2]) > places:
+                raise InvalidFinanceDataError
+        elif (
+            self.mode != FinanceTaxMode.PERCENT
+            or not re.fullmatch(r"[0-9]{1,18}(?:[.][0-9]{1,4})?", self.value)
+            or not 0 < self.rate <= TAX_FULL_RATE
+        ):
+            raise InvalidFinanceDataError
+
+    @property
+    def rate(self) -> int:
+        return int(Decimal(self.value) * TAX_RATE_SCALE)
+
+    def units(self, currency: FinanceCurrency, base: int, denominator: int) -> int:
+        if self.mode == FinanceTaxMode.MONEY:
+            return int(Decimal(self.value) / MONEY_QUANTUM[currency])
+        whole, remainder = divmod(base * self.rate, denominator)
+        return whole + (2 * remainder >= denominator)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceReceipt:
+    items: list[FinanceReceiptItem]
+    discount: str
+    taxes: list[FinanceReceiptTax]
+
+    def validate(
+        self,
+        currency: FinanceCurrency,
+        amount: Amount,
+        limits: FinanceReceiptLimits,
+    ) -> None:
+        if not 1 <= len(self.items) <= limits.max_items or len(self.taxes) > limits.max_taxes:
+            raise InvalidFinanceDataError
+        for item in self.items:
+            item.validate(currency, limits)
+        Amount.receipt_value(self.discount, currency)
+        for tax in self.taxes:
+            tax.validate(currency, limits)
+        if sum(self.paid_amounts(currency)) != amount:
+            raise InvalidFinanceDataError
+
+    @property
+    def category_ids(self) -> set[str]:
+        return {item.category_id for item in self.items if item.category_id}
+
+    def paid_amounts(self, currency: FinanceCurrency) -> list[Decimal]:
+        quantum = MONEY_QUANTUM[currency]
+        units = [int(item.subtotal / quantum) for item in self.items]
+        discount = int(Decimal(self.discount) / quantum)
+        base = sum(units) - discount
+        if base <= 0:
+            raise InvalidFinanceDataError
+        if discount:
+            units = self._allocate(units, -discount)
+        if self.taxes and (added := self._added_tax_units(currency, base)):
+            units = self._allocate(units, added)
+        return [value * quantum for value in units]
+
+    def _added_tax_units(self, currency: FinanceCurrency, base: int) -> int:
+        included = [tax for tax in self.taxes if tax.included]
+        net = base - sum(
+            tax.units(currency, base, TAX_FULL_RATE)
+            for tax in included
+            if tax.mode == FinanceTaxMode.MONEY
+        )
+        rates = [tax for tax in included if tax.mode == FinanceTaxMode.PERCENT]
+        denominator = TAX_FULL_RATE + sum(tax.rate for tax in rates)
+        if net < 0 or sum(tax.units(currency, net, denominator) for tax in rates) > net:
+            raise InvalidFinanceDataError
+        return sum(
+            tax.units(currency, base, TAX_FULL_RATE) for tax in self.taxes if not tax.included
+        )
+
+    @staticmethod
+    def _allocate(units: list[int], adjustment: int) -> list[int]:
+        subtotal = sum(units)
+        # Integer remainders keep ties exact, including near the upper money limit.
+        shares = [divmod(value * abs(adjustment), subtotal) for value in units]
+        left = abs(adjustment) - sum(share for share, _ in shares)
+        order = sorted(range(len(units)), key=lambda i: shares[i][1], reverse=True)
+        extra = set(order[:left])
+        sign = 1 if adjustment > 0 else -1
+        return [value + sign * (shares[i][0] + (i in extra)) for i, value in enumerate(units)]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceAllocation:
+    category_id: str
+    currency: FinanceCurrency
+    amount: Decimal
+    receipt: FinanceReceipt | None
+
+    @property
+    def amounts(self) -> dict[str, Decimal]:
+        if self.receipt is None:
+            return {self.category_id: self.amount}
+        amounts: dict[str, Decimal] = {}
+        for item, paid in zip(
+            self.receipt.items,
+            self.receipt.paid_amounts(self.currency),
+            strict=True,
+        ):
+            if paid:
+                key = item.category_id or self.category_id
+                amounts[key] = amounts.get(key, Decimal(0)) + paid
+        return amounts
+
+    def converted(self, amount_rub: Decimal, rate: Decimal) -> dict[str, Decimal]:
+        amounts = self.amounts
+        if len(amounts) == 1:
+            return {next(iter(amounts)): amount_rub / rate}
+        # Multiplying two 30-digit values before dividing preserves exact half-cent ties.
+        with localcontext(prec=60):
+            denominator = self.amount * rate
+            return {key: amount_rub * amounts[key] / denominator for key in sorted(amounts)}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinancePosting:
+    kind: FinanceKind
+    currency: FinanceCurrency
+    occurred_at: datetime
+    period_start: date
+    allocation: FinanceAllocation
+    amount_rub: Decimal
+    rub_per_unit: Decimal | None
+
+    @property
+    def rate(self) -> Decimal:
+        if self.rub_per_unit is None or self.rub_per_unit <= 0:
+            raise FinanceRateUnavailableError
+        return self.rub_per_unit
+
+    @property
+    def amount(self) -> Amount:
+        return Amount(self.amount_rub / self.rate)
+
+    @property
+    def amounts_by_category(self) -> dict[str, Decimal]:
+        return self.allocation.converted(self.amount_rub, self.rate)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceProduct:
+    name: str
+    barcode: str
+    unit: FinanceProductUnit
+    unit_price: str
+    currency: FinanceCurrency
+
+
+class FinanceProductSearchTerm(str):
+    __slots__ = ()
+
+    def __new__(cls, value: str) -> Self:
+        term = value.strip()
+        if not term or "\x00" in term:
+            raise InvalidFinanceDataError
+        return super().__new__(cls, term)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SearchFinanceProductsParams:
+    owner_username: str
+    query: FinanceProductSearchTerm
+    limit: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class FinanceTransactionDraft:
+    receipt_limits: FinanceReceiptLimits
+    receipt: FinanceReceipt | None
+    keep_receipt: bool
     category_id: str
     amount: Amount
     currency: FinanceCurrency
     occurred_at: datetime
     description: str
+
+    def check_categories(
+        self,
+        month: FinanceMonth,
+        existing: FinanceTransaction | None,
+    ) -> FinanceCategory | None:
+        if existing is not None and existing.category_id is None and not self.category_id:
+            category = None
+            kind = existing.kind
+        else:
+            category = month.get_category(self.category_id)
+            category.check_accepting_transaction(existing.category_id if existing else None)
+            kind = category.kind
+        if self.receipt is not None:
+            if kind != FinanceKind.EXPENSE:
+                raise InvalidFinanceDataError
+            retained = existing.receipt.category_ids if existing and existing.receipt else set()
+            # Deleted snapshots remain uncategorized. Only the old receipt may retain them.
+            for category_id in self.receipt.category_ids - retained:
+                item_category = month.get_category(category_id)
+                item_category.check_accepting_transaction(
+                    existing.category_id if existing else None,
+                )
+                if item_category.kind != FinanceKind.EXPENSE:
+                    raise InvalidFinanceDataError
+        return category
 
     def validate(self, *, period_start: date, time_zone: ZoneInfo) -> None:
         self.validate_values()
@@ -479,6 +781,8 @@ class FinanceTransactionDraft:
 
     def validate_values(self) -> None:
         self.currency.validate_money(self.amount, positive=True)
+        if self.receipt is not None:
+            self.receipt.validate(self.currency, self.amount, self.receipt_limits)
         if self.occurred_at.tzinfo is None:
             raise InvalidFinanceDataError
         if len(self.description) > TRANSACTION_DESCRIPTION_MAX_LENGTH:
@@ -487,6 +791,8 @@ class FinanceTransactionDraft:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FinanceTransaction:
+    receipt: FinanceReceipt | None
+    attachment_count: int
     managed_by_assets: bool
     created_at: datetime
     source: FinanceSource
@@ -520,11 +826,45 @@ class FinanceTransaction:
         ):
             raise FinanceConflictError
 
-    def validate_update(self, draft: FinanceTransactionDraft, month: FinanceMonth) -> None:
+    def receipt_only(self, draft: FinanceTransactionDraft) -> bool:
+        if (
+            draft.receipt is None
+            or self.receipt == draft.receipt
+            or self.amount != draft.amount
+            or self.currency != draft.currency
+            or self.occurred_at != draft.occurred_at
+            or self.description != draft.description
+            or (self.category_id or "") != draft.category_id
+        ):
+            return False
+        before = FinanceAllocation(
+            category_id=draft.category_id,
+            amount=self.amount,
+            currency=self.currency,
+            receipt=self.receipt,
+        )
+        return before.amounts == replace(before, receipt=draft.receipt).amounts
+
+    def validate_update(
+        self,
+        params: UpdateFinanceTransactionParams,
+        month: FinanceMonth,
+    ) -> UpdateFinanceTransactionParams:
+        self.check_updatable(params.version)
+        draft = params.draft
+        if draft.keep_receipt:
+            if self.receipt and draft.currency != self.currency:
+                raise FinanceConflictError
+            draft = replace(draft, receipt=self.receipt, keep_receipt=False)
         if draft.occurred_at == self.occurred_at:
             draft.validate_values()
         else:
             draft.validate(period_start=month.period_start, time_zone=month.time_zone)
+        if not self.allows_direct_changes or not self.receipt_only(draft):
+            self.check_writable(month, params.now)
+            if not draft.category_id and self.category_id is None:
+                raise FinanceNotFoundError
+        return replace(params, draft=draft)
 
     def check_updatable(self, version: int) -> None:
         if self.version != version or self.deleted:
@@ -544,6 +884,7 @@ class FinanceTransaction:
 
     def snapshot(self) -> FinanceTransactionSnapshot:
         return {
+            "receipt": self.receipt,
             "categoryId": self.category_id,
             "kind": self.kind.value,
             "amount": str(self.amount),
@@ -562,6 +903,9 @@ class FinanceTransactionPricing:
     rate_set_id: str
     amount_rub: Amount
 
+    def converted(self, currency: FinanceCurrency, rub_per_unit: Decimal) -> Amount:
+        return Amount(self.amount_rub / rub_per_unit).rounded(currency)
+
     @classmethod
     def from_draft(
         cls,
@@ -578,6 +922,7 @@ class FinanceTransactionPricing:
 
 
 class FinanceTransactionSnapshot(TypedDict):
+    receipt: FinanceReceipt | None
     categoryId: str | None
     kind: str
     amount: str
@@ -801,10 +1146,22 @@ class FinanceTransactionCreation:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FinanceTransactionUpdate:
     month: FinanceMonth
-    category: FinanceCategory
+    category: FinanceCategory | None
     transaction: FinanceTransaction
     params: UpdateFinanceTransactionParams
     pricing: FinanceTransactionPricing | None
+
+    @property
+    def effective_pricing(self) -> FinanceTransactionPricing:
+        return self.pricing if self.pricing is not None else self.transaction.pricing
+
+    @property
+    def category_id(self) -> str | None:
+        return self.category.id if self.category is not None else None
+
+    @property
+    def kind(self) -> FinanceKind:
+        return self.category.kind if self.category is not None else self.transaction.kind
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -948,6 +1305,11 @@ class FinanceStatisticsParams(FinanceMonthParams):
     currency: FinanceStatisticsCurrency
     period_start: date | None = None
 
+    def report_currency(self, month: FinanceMonth) -> FinanceCurrency | None:
+        if self.currency != FinanceStatisticsCurrency.MONTH:
+            return FinanceCurrency(self.currency)
+        return month.currency if self.period == FinanceStatisticsPeriod.THIS_MONTH else None
+
     def check_period(self, month: FinanceMonth) -> None:
         if self.period_start is not None and (
             self.period != FinanceStatisticsPeriod.THIS_MONTH
@@ -1068,14 +1430,97 @@ class FinanceStatisticsHistoryPeriod:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceStatisticsShare:
+    category_id: str
+    category_name: str
+    category_period: date
+    amount: Amount
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class FinanceStatisticsFact:
     currency: FinanceCurrency
     occurred_at: datetime
     kind: FinanceKind
     amount: Amount
-    category_id: str
-    category_name: str
-    category_period: date
+    shares: list[FinanceStatisticsShare]
+
+    @classmethod
+    def from_posting(
+        cls,
+        posting: FinancePosting,
+        stable_ids: dict[str, str],
+        labels: dict[str, FinanceCategoryLabel],
+    ) -> Self:
+        shares = []
+        for snapshot_id, amount in posting.amounts_by_category.items():
+            key = stable_ids.get(snapshot_id, "")
+            label = labels.get(key)
+            shares.append(
+                FinanceStatisticsShare(
+                    amount=Amount(amount),
+                    category_id=key,
+                    category_name=label.name if label else "",
+                    category_period=label.period if label else posting.period_start,
+                ),
+            )
+        return cls(
+            currency=posting.currency,
+            occurred_at=posting.occurred_at,
+            kind=posting.kind,
+            amount=posting.amount,
+            shares=shares,
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceCategoryLabel:
+    snapshot_id: str
+    stable_id: str
+    name: str
+    period: date
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinanceStatisticsData:
+    available_since: date
+    postings: list[FinancePosting]
+    labels: list[FinanceCategoryLabel]
+    month_currencies: dict[date, FinanceCurrency] | None
+    time_zone: ZoneInfo
+
+    def for_report(
+        self,
+        report_start: datetime,
+        end: datetime,
+        currency: FinanceCurrency | None,
+    ) -> FinanceStatisticsSource:
+        end_date = end.astimezone(self.time_zone).date()
+        latest: dict[str, FinanceCategoryLabel] = {}
+        stable_ids: dict[str, str] = {}
+        for label in self.labels:
+            stable_ids[label.snapshot_id] = label.stable_id
+            # Labels arrive chronologically. A shifted posting can predate its saved month.
+            if label.period < end_date or label.stable_id not in latest:
+                latest[label.stable_id] = label
+        report_month = report_start.astimezone(self.time_zone).date().replace(day=1)
+        return FinanceStatisticsSource(
+            available_since=self.available_since,
+            facts=[
+                FinanceStatisticsFact.from_posting(posting, stable_ids, latest)
+                for posting in self.postings
+            ],
+            currencies=[currency]
+            if currency is not None
+            else sorted(
+                {
+                    value
+                    for period, value in (self.month_currencies or {}).items()
+                    if period >= report_month
+                },
+            ),
+            month_currencies=self.month_currencies,
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

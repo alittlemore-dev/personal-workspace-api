@@ -3,16 +3,20 @@ from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, func, literal, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import case, column, delete, func, literal, or_, select, true, type_coerce, update
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.finance.assets.enums import AssetMovementKind
-from core.finance.enums import FinanceCurrency, FinanceKind, FinanceRevisionAction
+from core.finance.enums import (
+    FinanceCurrency,
+    FinanceKind,
+    FinanceProductUnit,
+    FinanceRevisionAction,
+)
 from core.finance.exceptions import (
     FinanceConflictError,
     FinanceNotFoundError,
-    FinanceRateUnavailableError,
     InvalidFinanceDataError,
 )
 from core.finance.schemas import (
@@ -21,6 +25,7 @@ from core.finance.schemas import (
     FinanceCategoryArchival,
     FinanceCategoryCreation,
     FinanceCategoryDeletion,
+    FinanceCategoryLabel,
     FinanceCategoryName,
     FinanceCategorySnapshot,
     FinanceCategoryUpdate,
@@ -30,16 +35,16 @@ from core.finance.schemas import (
     FinanceMonthSnapshot,
     FinanceOpeningBalanceUpdate,
     FinanceOpeningProjection,
+    FinanceProduct,
     FinanceRateSet,
-    FinanceStatisticsFact,
-    FinanceStatisticsSource,
+    FinanceStatisticsData,
     FinanceTemplateCategory,
     FinanceTracker,
     FinanceTransaction,
     FinanceTransactionCreation,
     FinanceTransactionDeletionChange,
-    FinanceTransactionPricing,
     FinanceTransactionRevision,
+    FinanceTransactionTotals,
     FinanceTransactionUpdate,
     FinanceTransfers,
 )
@@ -61,8 +66,10 @@ from infra.postgresql.models.finance import (
     FinanceTransactionRevisionModel,
 )
 from infra.postgresql.models.finance_assets import AssetMovementModel
+from infra.postgresql.models.finance_attachments import FinanceAttachmentModel
 from infra.postgresql.schemas.finance import (
     FinanceMonthCurrencySnapshotSchema,
+    FinanceReceiptSchema,
     FinanceTransactionSnapshotSchema,
 )
 
@@ -105,9 +112,9 @@ class FinanceDatabaseStorage(FinanceStorage):
         self,
         month: FinanceMonthModel | FinanceMonth,
         exclude_transaction_id: str | None,
-    ) -> tuple[Decimal, Decimal, dict[str, Decimal]]:
+    ) -> FinanceTransactionTotals:
         query = (
-            select(FinanceTransactionModel, FinanceRateModel)
+            select(FinanceTransactionModel, FinanceRateModel.rub_per_unit)
             .join(
                 FinanceRateModel,
                 (FinanceRateModel.rate_set_id == FinanceTransactionModel.rate_set_id)
@@ -122,19 +129,10 @@ class FinanceDatabaseStorage(FinanceStorage):
         if exclude_transaction_id is not None:
             query = query.where(FinanceTransactionModel.id != exclude_transaction_id)
         rows = await self.session.execute(query)
-        income = Decimal(0)
-        expense = Decimal(0)
-        by_category: dict[str, Decimal] = {}
-        for transaction, rate in rows:
-            value = transaction.amount_rub / rate.rub_per_unit
-            if transaction.month_category_id is not None:
-                category_id = transaction.month_category_id
-                by_category[category_id] = by_category.get(category_id, Decimal(0)) + value
-            if transaction.kind == FinanceKind.INCOME:
-                income += value
-            else:
-                expense += value
-        return income, expense, by_category
+        return FinanceTransactionTotals.from_postings(
+            transaction.to_posting(month.period_start, month.currency, rate)
+            for transaction, rate in rows
+        )
 
     async def _asset_transfers(
         self,
@@ -217,15 +215,15 @@ class FinanceDatabaseStorage(FinanceStorage):
         month: FinanceMonthModel | FinanceMonth,
         projection: FinanceOpeningProjection | None,
     ) -> FinanceActuals:
-        income, expense, by_category = await self._actuals(
+        totals = await self._actuals(
             month,
             projection.transaction_id if projection else None,
         )
         pending = await self._pending_carry(month)
         return FinanceActuals(
-            income=Amount(income),
-            expense=Amount(expense),
-            by_category={key: Amount(value) for key, value in by_category.items()},
+            income=totals.income,
+            expense=totals.expense,
+            by_category=totals.by_category,
             transfers=await self._asset_transfers(month.id, projection),
             carry_correction=pending[1] if pending else None,
         )
@@ -244,10 +242,10 @@ class FinanceDatabaseStorage(FinanceStorage):
         previous = await self.session.get(FinanceMonthModel, model.previous_month_id)
         if previous is None:
             return None
-        income, expense, _ = await self._actuals(previous, None)
+        totals = await self._actuals(previous, None)
         transfers = await self._asset_transfers(previous.id, None)
         effect = transfers.get(previous.currency, FinanceTransfers.empty()).effect
-        target = Amount(previous.opening_balance + income - expense + effect).rounded(
+        target = Amount(previous.opening_balance + totals.income - totals.expense + effect).rounded(
             previous.currency,
         )
         accepted = (
@@ -843,25 +841,36 @@ class FinanceDatabaseStorage(FinanceStorage):
         await self.session.flush()
         return model.id
 
-    async def _transaction_rows(
+    async def _transactions(
         self,
         month: FinanceMonthModel | FinanceMonth,
         *,
         include_deleted: bool,
-    ) -> list[
-        tuple[
-            FinanceTransactionModel,
-            FinanceMonthCategoryModel | None,
-            FinanceRateSetModel,
-            FinanceRateModel,
-        ]
-    ]:
+        transaction_id: str | None,
+    ) -> list[FinanceTransaction]:
+        attachments = FinanceAttachmentModel
+        count = (
+            select(func.count(attachments.file_id))
+            .where(
+                or_(
+                    attachments.transaction_id == FinanceTransactionModel.id,
+                    attachments.movement_id == AssetMovementModel.id,
+                ),
+            )
+            .correlate(FinanceTransactionModel, AssetMovementModel)
+            .scalar_subquery()
+        )
         query = (
             select(
                 FinanceTransactionModel,
                 FinanceMonthCategoryModel,
                 FinanceRateSetModel,
                 FinanceRateModel,
+                count,
+            )
+            .outerjoin(
+                AssetMovementModel,
+                AssetMovementModel.transaction_id == FinanceTransactionModel.id,
             )
             .outerjoin(
                 FinanceMonthCategoryModel,
@@ -880,46 +889,15 @@ class FinanceDatabaseStorage(FinanceStorage):
             .order_by(FinanceTransactionModel.occurred_at.desc(), FinanceTransactionModel.id.desc())
             .execution_options(populate_existing=True)
         )
+        if transaction_id is not None:
+            query = query.where(FinanceTransactionModel.id == transaction_id)
         if not include_deleted:
             query = query.where(FinanceTransactionModel.deleted_at.is_(None))
+        rows = await self.session.execute(query)
         return [
-            (transaction, category, rate_set, rate)
-            for transaction, category, rate_set, rate in (await self.session.execute(query)).all()
+            transaction.to_domain_schema(category, rate_set, rate, attachment_count)
+            for transaction, category, rate_set, rate, attachment_count in rows
         ]
-
-    def _transaction_view(
-        self,
-        model: FinanceTransactionModel,
-        category: FinanceMonthCategoryModel | None,
-        rate_set: FinanceRateSetModel,
-        display_rate: FinanceRateModel,
-        month_currency: FinanceCurrency,
-    ) -> FinanceTransaction:
-        return FinanceTransaction(
-            managed_by_assets=model.managed_by_assets,
-            created_at=model.created_at,
-            id=model.id,
-            source=model.source,
-            author_id=model.author_id,
-            author_label=model.author_label,
-            category_id=model.month_category_id,
-            category_name=category.name if category is not None else "",
-            kind=model.kind,
-            amount=Amount(model.original_amount),
-            currency=model.original_currency,
-            converted_amount=Amount(model.amount_rub / display_rate.rub_per_unit).rounded(
-                month_currency,
-            ),
-            occurred_at=model.occurred_at,
-            description=model.description,
-            rate_effective_on=rate_set.effective_on,
-            version=model.version,
-            deleted=model.deleted_at is not None,
-            pricing=FinanceTransactionPricing(
-                rate_set_id=model.rate_set_id,
-                amount_rub=Amount(model.amount_rub),
-            ),
-        )
 
     async def list_transactions(
         self,
@@ -929,13 +907,11 @@ class FinanceDatabaseStorage(FinanceStorage):
         now: datetime,
     ) -> list[FinanceTransaction]:
         _, month = await self._month(owner_username, now)
-        return [
-            self._transaction_view(transaction, category, rate_set, rate, month.currency)
-            for transaction, category, rate_set, rate in await self._transaction_rows(
-                month,
-                include_deleted=include_deleted,
-            )
-        ]
+        return await self._transactions(
+            month,
+            include_deleted=include_deleted,
+            transaction_id=None,
+        )
 
     async def get_transaction(
         self,
@@ -952,11 +928,14 @@ class FinanceDatabaseStorage(FinanceStorage):
         month: FinanceMonthModel | FinanceMonth,
         transaction_id: str,
     ) -> FinanceTransaction:
-        rows = await self._transaction_rows(month, include_deleted=True)
-        for transaction, category, rate_set, rate in rows:
-            if transaction.id == transaction_id:
-                return self._transaction_view(transaction, category, rate_set, rate, month.currency)
-        raise FinanceNotFoundError
+        rows = await self._transactions(
+            month,
+            include_deleted=True,
+            transaction_id=transaction_id,
+        )
+        if not rows:
+            raise FinanceNotFoundError
+        return rows[0]
 
     async def confirmed_operation(
         self,
@@ -995,6 +974,9 @@ class FinanceDatabaseStorage(FinanceStorage):
         write: FinanceTransactionCreation,
     ) -> FinanceTransaction:
         model = FinanceTransactionModel(
+            receipt=FinanceReceiptSchema(write.params.draft.receipt)
+            if write.params.draft.receipt
+            else None,
             month_id=write.month.id,
             month_category_id=write.category.id,
             kind=write.category.kind,
@@ -1059,7 +1041,7 @@ class FinanceDatabaseStorage(FinanceStorage):
         *,
         write: FinanceTransactionUpdate,
     ) -> FinanceTransaction:
-        pricing = write.pricing if write.pricing is not None else write.transaction.pricing
+        pricing = write.effective_pricing
         transaction_id = await self.session.scalar(
             update(FinanceTransactionModel)
             .where(
@@ -1069,9 +1051,14 @@ class FinanceDatabaseStorage(FinanceStorage):
                 FinanceTransactionModel.deleted_at.is_(None),
             )
             .values(
-                month_category_id=write.category.id,
-                former_category_id=None,
-                kind=write.category.kind,
+                receipt=FinanceReceiptSchema(write.params.draft.receipt)
+                if write.params.draft.receipt
+                else None,
+                month_category_id=write.category_id,
+                former_category_id=None
+                if write.category
+                else FinanceTransactionModel.former_category_id,
+                kind=write.kind,
                 original_amount=write.params.draft.amount,
                 original_currency=write.params.draft.currency,
                 amount_rub=pricing.amount_rub,
@@ -1189,13 +1176,11 @@ class FinanceDatabaseStorage(FinanceStorage):
         include_deleted: bool,
     ) -> list[FinanceTransaction]:
         _, month = await self._period_month(owner_username, period_start)
-        return [
-            self._transaction_view(transaction, category, rate_set, rate, month.currency)
-            for transaction, category, rate_set, rate in await self._transaction_rows(
-                month,
-                include_deleted=include_deleted,
-            )
-        ]
+        return await self._transactions(
+            month,
+            include_deleted=include_deleted,
+            transaction_id=None,
+        )
 
     async def revisions_for_period(
         self,
@@ -1208,15 +1193,86 @@ class FinanceDatabaseStorage(FinanceStorage):
         await self._owned_transaction(month, transaction_id)
         return await self._revisions(transaction_id)
 
-    async def statistics_source(
+    async def products(
+        self,
+        *,
+        owner_username: str,
+        query: str,
+        limit: int,
+    ) -> list[FinanceProduct]:
+        tx = FinanceTransactionModel
+        lines = func.jsonb_array_elements(
+            type_coerce(tx.receipt, JSONB)["items"],
+        ).table_valued(column("value", JSONB), with_ordinality="ordinality")
+        name = lines.c.value["name"].astext
+        barcode = lines.c.value["barcode"].astext
+        matches = (
+            select(
+                name.label("name"),
+                barcode.label("barcode"),
+                lines.c.value["unit"].astext.label("unit"),
+                lines.c.value["unit_price"].astext.label("unit_price"),
+                tx.original_currency.label("currency"),
+                tx.occurred_at,
+                tx.created_at,
+                func.row_number()
+                .over(
+                    partition_by=(barcode, case((barcode == "", func.lower(name)), else_="")),
+                    order_by=(
+                        tx.occurred_at.desc(),
+                        tx.created_at.desc(),
+                        tx.id,
+                        lines.c.ordinality,
+                    ),
+                )
+                .label("purchase"),
+            )
+            .select_from(tx)
+            .join(FinanceMonthModel, FinanceMonthModel.id == tx.month_id)
+            .join(FinanceTrackerModel, FinanceTrackerModel.id == FinanceMonthModel.tracker_id)
+            .join(lines, true())
+            .where(
+                FinanceTrackerModel.owner_username == owner_username,
+                tx.deleted_at.is_(None),
+                tx.kind == FinanceKind.EXPENSE,
+                or_(
+                    name.icontains(query, autoescape=True),
+                    barcode.icontains(query, autoescape=True),
+                ),
+            )
+            .subquery()
+        )
+        results = await self.session.execute(
+            select(matches)
+            .where(matches.c.purchase == 1)
+            .order_by(
+                (matches.c.barcode == query).desc(),
+                matches.c.occurred_at.desc(),
+                matches.c.created_at.desc(),
+                matches.c.name,
+                matches.c.barcode,
+            )
+            .limit(limit),
+        )
+        return [
+            FinanceProduct(
+                name=row.name,
+                barcode=row.barcode,
+                unit=FinanceProductUnit(row.unit),
+                unit_price=row.unit_price,
+                currency=row.currency,
+            )
+            for row in results
+        ]
+
+    async def statistics_data(
         self,
         *,
         owner_username: str,
         start: datetime,
-        report_start: datetime,
         end: datetime,
         currency: FinanceCurrency | None,
-    ) -> FinanceStatisticsSource:
+    ) -> FinanceStatisticsData:
         tracker = await self._tracker(owner_username)
         available_since = await self.session.scalar(
             select(func.min(FinanceMonthModel.period_start)).where(
@@ -1228,16 +1284,11 @@ class FinanceDatabaseStorage(FinanceStorage):
         rows = await self.session.execute(
             select(
                 FinanceTransactionModel,
-                FinanceMonthCategoryModel,
                 FinanceMonthModel.period_start,
                 FinanceRateModel.rub_per_unit,
                 FinanceMonthModel.currency,
             )
             .join(FinanceMonthModel, FinanceMonthModel.id == FinanceTransactionModel.month_id)
-            .outerjoin(
-                FinanceMonthCategoryModel,
-                FinanceMonthCategoryModel.id == FinanceTransactionModel.month_category_id,
-            )
             .outerjoin(
                 FinanceRateModel,
                 (FinanceRateModel.rate_set_id == FinanceTransactionModel.rate_set_id)
@@ -1253,35 +1304,19 @@ class FinanceDatabaseStorage(FinanceStorage):
                 FinanceTransactionModel.occurred_at < end,
             ),
         )
+        transactions = rows.all()
+        end_date = end.astimezone(tracker.time_zone).date()
+        # A zone change can shift an operation into a report before its saved month.
+        shifted = {tx.month_id for tx, period, _, _ in transactions if period >= end_date}
         snapshots = await self.session.execute(
             select(FinanceMonthCategoryModel, FinanceMonthModel.period_start)
             .join(FinanceMonthModel, FinanceMonthModel.id == FinanceMonthCategoryModel.month_id)
             .where(
                 FinanceMonthModel.tracker_id == tracker.id,
-                FinanceMonthModel.period_start < end.astimezone(tracker.time_zone).date(),
+                or_(FinanceMonthModel.period_start < end_date, FinanceMonthModel.id.in_(shifted)),
             )
             .order_by(FinanceMonthModel.period_start),
         )
-        latest_names = {row.category_id: (period, row.name) for row, period in snapshots}
-        facts = []
-        for transaction, category, period_start, rate, month_currency in rows:
-            if rate is None or rate <= 0:
-                raise FinanceRateUnavailableError
-            facts.append(
-                FinanceStatisticsFact(
-                    currency=currency if currency is not None else month_currency,
-                    occurred_at=transaction.occurred_at,
-                    kind=transaction.kind,
-                    amount=Amount(transaction.amount_rub / rate),
-                    category_id=category.category_id if category is not None else "",
-                    category_name=latest_names[category.category_id][1]
-                    if category is not None
-                    else "",
-                    category_period=latest_names[category.category_id][0]
-                    if category is not None
-                    else period_start,
-                ),
-            )
         month_currencies = None
         if currency is None:
             months = await self.session.execute(
@@ -1289,20 +1324,26 @@ class FinanceDatabaseStorage(FinanceStorage):
                     FinanceMonthModel.tracker_id == tracker.id,
                     FinanceMonthModel.period_start
                     >= start.astimezone(tracker.time_zone).date().replace(day=1),
-                    FinanceMonthModel.period_start < end.astimezone(tracker.time_zone).date(),
+                    FinanceMonthModel.period_start < end_date,
                 ),
             )
             month_currencies = {month.period_start: month.currency for month in months}
-            report_month = report_start.astimezone(tracker.time_zone).date().replace(day=1)
-            currencies = sorted(
-                {value for period, value in month_currencies.items() if period >= report_month},
-            )
-        else:
-            currencies = [currency]
-        return FinanceStatisticsSource(
+        return FinanceStatisticsData(
             available_since=available_since,
-            facts=facts,
-            currencies=currencies,
+            time_zone=tracker.time_zone,
+            postings=[
+                tx.to_posting(period, currency if currency is not None else month_currency, rate)
+                for tx, period, rate, month_currency in transactions
+            ],
+            labels=[
+                FinanceCategoryLabel(
+                    snapshot_id=row.id,
+                    stable_id=row.category_id,
+                    period=period,
+                    name=row.name,
+                )
+                for row, period in snapshots
+            ],
             month_currencies=month_currencies,
         )
 

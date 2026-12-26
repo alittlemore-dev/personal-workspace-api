@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 from dishka import Provider, Scope, provide
 
-from core.files.clients import FileClient
+from core.files.clients import FileClient, PrivateFileObjectCleaner, PrivateFileRollbackRegistrar
 from core.files.file_name_generators import FileNameGenerator
 from core.files.services import FileService
 from core.files.storages import FileStorage
@@ -44,3 +44,13 @@ class MockFilesProvider(Provider):
     @provide(scope=Scope.APP)
     async def provide_file_service(self) -> FileService:
         return Mock(spec=FileService)
+
+    @provide(scope=Scope.APP)
+    async def provide_private_file_object_cleaner(self) -> PrivateFileObjectCleaner:
+        return Mock(spec=PrivateFileObjectCleaner)
+
+    @provide(scope=Scope.APP)
+    async def provide_private_file_rollback_registrar(
+        self,
+    ) -> PrivateFileRollbackRegistrar:
+        return Mock(spec=PrivateFileRollbackRegistrar)

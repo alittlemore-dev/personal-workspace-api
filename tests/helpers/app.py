@@ -11,12 +11,12 @@ from core.cache_tools.use_cases import CacheToolsUseCase
 from core.calendar.occurrences import CalendarOccurrencesUseCase
 from core.calendar.use_cases import CalendarUseCase
 from core.events.use_cases import EventsUseCase
+from core.files.clients import PrivateFileObjectCleaner, PrivateFileRollbackRegistrar
 from core.files.file_name_generators import FileNameGenerator
 from core.files.services import FileService
 from core.generators import HexUuidIdGenerator
 from core.important_info.use_cases import ImportantInfoUseCase
 from core.knowledge.dates.use_cases import KnowledgeDatesUseCase
-from core.knowledge.files.clients import KnowledgeFileObjectCleaner, KnowledgeFileRollbackRegistrar
 from core.knowledge.files.use_cases import KnowledgeFilesUseCase
 from core.knowledge.items.use_cases import KnowledgeTagsUseCase
 from core.knowledge.people.use_cases import PeopleUseCase, PersonRelationshipTypesUseCase
@@ -94,12 +94,12 @@ class IocContainerHelper:
         use_case = await self.container.get(KnowledgeFilesUseCase)
         return cast("Mock", use_case)
 
-    async def get_knowledge_file_object_cleaner(self) -> Mock:
-        cleaner = await self.container.get(KnowledgeFileObjectCleaner)
+    async def get_private_file_object_cleaner(self) -> Mock:
+        cleaner = await self.container.get(PrivateFileObjectCleaner)
         return cast("Mock", cleaner)
 
-    async def get_knowledge_file_rollback_registrar(self) -> Mock:
-        registrar = await self.container.get(KnowledgeFileRollbackRegistrar)
+    async def get_private_file_rollback_registrar(self) -> Mock:
+        registrar = await self.container.get(PrivateFileRollbackRegistrar)
         return cast("Mock", registrar)
 
     async def get_knowledge_tags_use_case(self) -> Mock:

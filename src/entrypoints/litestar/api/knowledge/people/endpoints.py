@@ -7,7 +7,7 @@ from litestar import Controller, Request, delete, get, post, put, status_codes
 from litestar.datastructures import State
 from litestar.di import NamedDependency, Provide
 
-from core.knowledge.files.clients import KnowledgeFileObjectCleaner
+from core.files.clients import PrivateFileObjectCleaner
 from core.knowledge.people.schemas import (
     CreatePersonRelationshipTypeParams,
     DeletePersonParams,
@@ -21,7 +21,7 @@ from core.knowledge.people.use_cases import (
     PeopleUseCase,
     PersonRelationshipTypesUseCase,
 )
-from entrypoints.litestar.api.knowledge.files.post_commit import register_knowledge_object_cleanup
+from entrypoints.litestar.api.files.post_commit import register_private_object_cleanup
 from entrypoints.litestar.api.knowledge.people.dependencies import (
     provide_create_relationship_type_params,
     provide_delete_person_params,
@@ -47,8 +47,8 @@ class PeopleApiController(Controller):
     path = "/knowledge/people"
     tags = ["knowledge people"]
     response_headers = {
-        constants.knowledge_files.cache_control_header_name: (
-            constants.knowledge_files.no_store_header_value
+        constants.private_response.cache_control_header_name: (
+            constants.private_response.no_store_header_value
         ),
     }
 
@@ -165,14 +165,14 @@ class PeopleApiController(Controller):
     async def delete_person(
         self,
         use_case: FromDishka[PeopleUseCase],
-        object_cleaner: FromDishka[KnowledgeFileObjectCleaner],
+        object_cleaner: FromDishka[PrivateFileObjectCleaner],
         post_commit_actions: FromDishka[PostCommitActions],
         params: NamedDependency[DeletePersonParams],
     ) -> None:
         object_names = await use_case.delete_person(
             params=params,
         )
-        register_knowledge_object_cleanup(
+        register_private_object_cleanup(
             object_names=object_names,
             object_cleaner=object_cleaner,
             post_commit_actions=post_commit_actions,

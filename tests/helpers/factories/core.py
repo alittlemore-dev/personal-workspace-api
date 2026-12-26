@@ -19,11 +19,18 @@ from core.calendar.schemas import (
 from core.events.enums import EventFrequency
 from core.events.schemas import Event, EventDraft, EventRecurrence
 from core.files.enums import FilePurpose
-from core.files.schemas import FileRead, StoredFile
+from core.files.schemas import FileRead, FileUploadParams, StoredFile
 from core.files.types import Namespace
 from core.finance.assets.analytics_use_cases import AssetAnalyticsUseCase
 from core.finance.clients import FinanceRateClient
-from core.finance.enums import FinanceCurrency, FinanceKind, FinanceRevisionAction, FinanceSource
+from core.finance.enums import (
+    FinanceCurrency,
+    FinanceKind,
+    FinanceProductUnit,
+    FinanceRevisionAction,
+    FinanceSource,
+    FinanceTaxMode,
+)
 from core.finance.exceptions import FinanceRateUnavailableError
 from core.finance.schemas import (
     Amount,
@@ -32,6 +39,8 @@ from core.finance.schemas import (
     FinanceEventConfig,
     FinanceMonth,
     FinanceRateSet,
+    FinanceReceiptItem,
+    FinanceReceiptTax,
     FinanceRevisions,
     FinanceTransaction,
     FinanceTransactionDraft,
@@ -81,6 +90,7 @@ from core.resumes.schemas import (
 from core.telegram.enums import TelegramConnectionState
 from core.telegram.schemas import TelegramConnection
 from core.types import SearchName
+from infra.config.constants import constants
 from infra.postgresql.storages.asset_notifications import AssetDatabaseNoticeStorage
 from infra.postgresql.storages.finance import FinanceDatabaseStorage
 from infra.postgresql.storages.finance_asset_analytics import FinanceAssetAnalyticsStorage
@@ -364,6 +374,29 @@ class CoreFactoryHelper:
         )
 
     @classmethod
+    def finance_receipt_item(cls) -> FinanceReceiptItem:
+        return FinanceReceiptItem(
+            name="Milk",
+            barcode="00123",
+            unit=FinanceProductUnit.LITRE,
+            quantity="1.5",
+            unit_price="4",
+            amount="6",
+            discount="1",
+            category_id="",
+        )
+
+    @classmethod
+    def finance_receipt_tax(
+        cls,
+        value: str,
+        mode: FinanceTaxMode = FinanceTaxMode.MONEY,
+        *,
+        included: bool = False,
+    ) -> FinanceReceiptTax:
+        return FinanceReceiptTax(name="", mode=mode, value=value, included=included)
+
+    @classmethod
     def finance_transaction_draft(
         cls,
         category_id: str = "category",
@@ -373,6 +406,9 @@ class CoreFactoryHelper:
         description: str = "Meal",
     ) -> FinanceTransactionDraft:
         return FinanceTransactionDraft(
+            receipt_limits=constants.finance.receipt_limits,
+            receipt=None,
+            keep_receipt=False,
             category_id=category_id,
             amount=Amount(amount),
             currency=currency,
@@ -456,6 +492,8 @@ class CoreFactoryHelper:
         pricing: FinanceTransactionPricing | None = None,
     ) -> FinanceTransaction:
         return FinanceTransaction(
+            receipt=None,
+            attachment_count=0,
             managed_by_assets=False,
             created_at=datetime(2026, 9, 15, tzinfo=UTC),
             id=transaction_id,
@@ -496,6 +534,7 @@ class CoreFactoryHelper:
             previous_state=previous_state
             if previous_state is not None
             else {
+                "receipt": None,
                 "categoryId": "category",
                 "kind": "expense",
                 "amount": "10",
@@ -740,6 +779,23 @@ class CoreFactoryHelper:
         total_pages: int = 0,
     ) -> Resumes:
         return Resumes(values=values or [], total_count=total_count, total_pages=total_pages)
+
+    @classmethod
+    def file_upload(
+        cls,
+        name: str,
+        content: bytes,
+        mime_type: str = "application/octet-stream",
+        file_id: str = "file",
+    ) -> FileUploadParams:
+        return FileUploadParams(
+            id=file_id,
+            purpose=FilePurpose.ATTACHMENT,
+            name=name,
+            original_name=name,
+            mime_type=mime_type,
+            content=content,
+        )
 
     @classmethod
     def stored_file(

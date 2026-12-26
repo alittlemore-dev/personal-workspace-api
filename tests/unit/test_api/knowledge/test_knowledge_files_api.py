@@ -33,7 +33,7 @@ class TestKnowledgeFilesApi(ApiTestCase):
     @pytest_asyncio.fixture(autouse=True)
     async def setup(self) -> None:
         self.use_case = await self.container.get_knowledge_files_use_case()
-        self.cleaner = await self.container.get_knowledge_file_object_cleaner()
+        self.cleaner = await self.container.get_private_file_object_cleaner()
         self.photo = self.file(
             kind=KnowledgeFileKind.PERSON_PHOTO,
             processing=KnowledgeFileProcessing.NORMALIZED_RASTER_IMAGE,

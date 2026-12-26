@@ -1,7 +1,10 @@
 import uuid
 
 import structlog.contextvars
+from backend_sdk import Principal
+from backend_sdk.integrations.litestar import AuthContext
 from litestar.connection import Request
+from litestar.datastructures import State
 from litestar.middleware import ASGIMiddleware
 from litestar.middleware.logging import LoggingMiddleware
 from litestar.types import ASGIApp, Receive, Scope, Send
@@ -27,11 +30,14 @@ class LogExceptionMiddleware(ASGIMiddleware):
 
 
 class PrivacySafeLoggingMiddleware(LoggingMiddleware):
-    async def extract_request_data(self, request: Request) -> dict[str, object]:
+    async def extract_request_data(
+        self,
+        request: Request[Principal, AuthContext, State],
+    ) -> dict[str, object]:
         data = await super().extract_request_data(request=request)
-        if request.url.path.startswith(
-            constants.request_logging.private_knowledge_path_prefix,
-        ):
-            data["path"] = constants.request_logging.private_knowledge_safe_path
-            data["path_params"] = {}
+        for prefix in constants.request_logging.private_path_prefixes:
+            if request.url.path.startswith(prefix):
+                data["path"] = f"{prefix}/{{private}}"
+                data["path_params"] = {}
+                break
         return data

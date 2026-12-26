@@ -16,6 +16,7 @@ from .finance_assets import AssetLocationModel as AssetLocationModel
 from .finance_assets import AssetMovementModel as AssetMovementModel
 from .finance_assets import AssetMovementRevisionModel as AssetMovementRevisionModel
 from .finance_assets import AssetPositionModel as AssetPositionModel
+from .finance_attachments import FinanceAttachmentModel as FinanceAttachmentModel
 from .finance_notifications import FinanceDeliveryModel as FinanceDeliveryModel
 from .finance_notifications import FinanceEventModel as FinanceEventModel
 from .important_info import ImportantInfoModel as ImportantInfoModel

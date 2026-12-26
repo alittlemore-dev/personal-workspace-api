@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from botocore.exceptions import ClientError
 
-from infra.s3.clients import S3KnowledgeFileClient
+from infra.s3.clients import S3PrivateFileClient
 
 
 def client_error(*, code: str, operation: str) -> ClientError:
@@ -16,11 +16,11 @@ def client_error(*, code: str, operation: str) -> ClientError:
     )
 
 
-class TestS3KnowledgeFileClient:
+class TestS3PrivateFileClient:
     @pytest.fixture(autouse=True)
     def setup(self) -> None:
         self.s3 = Mock()
-        self.client = S3KnowledgeFileClient(
+        self.client = S3PrivateFileClient(
             internal_client=self.s3,
             bucket_name="knowledge-private",
             stream_chunk_size_bytes=4,

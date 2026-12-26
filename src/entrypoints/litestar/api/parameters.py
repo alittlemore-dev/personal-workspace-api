@@ -14,6 +14,7 @@ from core.i18n.enums import LanguageEnum
 from core.knowledge.dates.enums import KnowledgeDateListSort
 from core.knowledge.people.enums import PersonListSort
 from entrypoints.litestar.openapi_examples import JSONExample
+from infra.config.constants import constants
 
 
 def build_examples(*values: object) -> list[Example]:
@@ -397,6 +398,18 @@ FinanceMonthPath: TypeAlias = Annotated[
         title="Finance month",
         description="Calendar month number, from 1 to 12.",
         examples=(10,),
+    ),
+]
+
+FinanceProductQuery: TypeAlias = Annotated[
+    str,
+    QueryParameter(
+        name="query",
+        title="Product search",
+        min_length=1,
+        max_length=constants.finance.receipt_limits.max_product_name_length,
+        description="Part of the product name or barcode.",
+        examples=build_examples("Milk"),
     ),
 ]
 

@@ -6,9 +6,14 @@ from dishka import Provider, Scope, provide
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.account_time_zone.clients import AccountTimeZoneReader
+from core.files.clients import PrivateFileClient, PrivateFileRollbackRegistrar
+from core.files.file_name_generators import FileNameGenerator
+from core.files.storages import FileStorage
 from core.finance.assets.analytics_use_cases import AssetAnalyticsStorage, AssetAnalyticsUseCase
 from core.finance.assets.services import AssetMovementService
 from core.finance.assets.storages import AssetStorage
+from core.finance.attachments.storages import FinanceAttachmentStorage
+from core.finance.attachments.use_cases import FinanceAttachmentsUseCase
 from core.finance.clients import FinanceRateClient
 from core.finance.event_dispatchers import FinanceEventDispatcher
 from core.finance.schemas import FinanceEventConfig
@@ -35,11 +40,13 @@ from core.telegram.storages import (
 )
 from infra.config.constants import constants
 from infra.config.settings import settings
+from infra.files.processors import FinanceAttachmentProcessor
 from infra.http.finance_rates import BankOfRussiaFinanceRateClient
 from infra.postgresql.storages.asset_notifications import AssetDatabaseNoticeStorage
 from infra.postgresql.storages.finance import FinanceDatabaseStorage
 from infra.postgresql.storages.finance_asset_analytics import FinanceAssetAnalyticsStorage
 from infra.postgresql.storages.finance_assets import AssetDatabaseStorage
+from infra.postgresql.storages.finance_attachments import FinanceAttachmentsDatabaseStorage
 from infra.postgresql.storages.finance_notifications import (
     FinanceDatabaseDeliveryStorage,
     FinanceDatabaseEventDispatcher,
@@ -60,6 +67,33 @@ class FinanceProvider(Provider):
         provides=AssetNoticeStorage,
         scope=Scope.REQUEST,
     )
+
+    @provide(scope=Scope.REQUEST)
+    def provide_attachment_storage(self, session: AsyncSession) -> FinanceAttachmentStorage:
+        return FinanceAttachmentsDatabaseStorage(
+            session=session,
+            namespace=constants.finance.attachments.namespace,
+        )
+
+    @provide(scope=Scope.REQUEST)
+    def provide_attachments(  # noqa: PLR0913
+        self,
+        finance: FinanceStorage,
+        storage: FinanceAttachmentStorage,
+        files: FileStorage,
+        client: PrivateFileClient,
+        rollback: PrivateFileRollbackRegistrar,
+        names: FileNameGenerator,
+    ) -> FinanceAttachmentsUseCase:
+        return FinanceAttachmentsUseCase(
+            storage=storage,
+            finance=finance,
+            files=files,
+            client=client,
+            processor=FinanceAttachmentProcessor(),
+            rollback=rollback,
+            names=names,
+        )
 
     @provide(scope=Scope.REQUEST)
     def provide_asset_notifications(

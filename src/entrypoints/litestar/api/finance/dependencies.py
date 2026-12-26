@@ -27,11 +27,13 @@ from core.finance.schemas import (
     FinanceCategoryName,
     FinanceHistoricalMonthParams,
     FinanceMonthParams,
+    FinanceProductSearchTerm,
     FinanceStatisticsParams,
     FinanceTransactionRevisionsParams,
     HistoricalFinanceRevisionsParams,
     ListFinanceTransactionsParams,
     ListHistoricalFinanceTransactionsParams,
+    SearchFinanceProductsParams,
     SetFinanceCategoryArchivedParams,
     SetFinanceTransactionDeletedParams,
     UpdateFinanceCategoryParams,
@@ -54,6 +56,7 @@ from entrypoints.litestar.api.parameters import (
     FinanceIncludeDeletedQuery,
     FinanceMonthPath,
     FinancePeriodQuery,
+    FinanceProductQuery,
     FinanceStatisticsMonthQuery,
     FinanceStatisticsYearQuery,
     FinanceTransactionIdPath,
@@ -61,6 +64,7 @@ from entrypoints.litestar.api.parameters import (
     FinanceYearPath,
     api_json_body,
 )
+from infra.config.constants import constants
 
 
 @inject
@@ -276,7 +280,7 @@ def provide_update_transaction_params(
         now=month_context.now,
         transaction_id=transaction_id,
         draft=data.to_domain_schema(),
-        version=data.version,
+        version=data.root.version,
     )
 
 
@@ -474,7 +478,7 @@ def provide_historical_update_transaction_params(
         now=historical_context.now,
         transaction_id=transaction_id,
         draft=data.to_domain_schema(),
-        version=data.version,
+        version=data.root.version,
     )
 
 
@@ -514,4 +518,15 @@ def provide_historical_restore_transaction_params(
         transaction_id=transaction_id,
         version=data.version,
         deleted=False,
+    )
+
+
+def provide_product_search(
+    request: Request[Principal, AuthContext, State],
+    search: FinanceProductQuery,
+) -> SearchFinanceProductsParams:
+    return SearchFinanceProductsParams(
+        owner_username=request.user.username,
+        query=FinanceProductSearchTerm(search),
+        limit=constants.finance.product_search_limit,
     )

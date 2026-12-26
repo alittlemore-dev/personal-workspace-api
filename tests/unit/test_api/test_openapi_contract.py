@@ -118,6 +118,15 @@ class TestOpenApiContract:
                 "image/jpeg, image/png, image/webp",
             ),
             ("/api/knowledge/items/{item_id}/attachments", "post", "*/*"),
+            (
+                "/api/finance/attachments/{kind}/{operation_id}",
+                "post",
+                (
+                    "image/jpeg, image/png, image/webp, image/gif, application/pdf, text/csv, "
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, "
+                    "application/vnd.oasis.opendocument.spreadsheet"
+                ),
+            ),
         )
         for path, method, content_type in cases:
             multipart = paths[path][method]["requestBody"]["content"]["multipart/form-data"]

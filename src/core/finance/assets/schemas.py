@@ -293,10 +293,15 @@ class AssetMovementRevision:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class AssetMovement(AssetMovementRevision):
+class AssetMovementRecord(AssetMovementRevision):
     id: str
     request_id: UUID
     created_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AssetMovement(AssetMovementRecord):
+    attachment_count: int
 
     def check_change(self, change: AssetMovementChange, tracker: FinanceTracker) -> None:
         change.check_permission(self.draft.kind)
@@ -317,6 +322,7 @@ class AssetMovement(AssetMovementRevision):
     ) -> AssetMovement:
         return cls(
             id=uuid7().hex,
+            attachment_count=0,
             request_id=command.request_id,
             version=1,
             deleted=False,

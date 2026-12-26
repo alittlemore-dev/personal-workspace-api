@@ -2,8 +2,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from core.files.clients import FileClient
-from core.knowledge.files.clients import KnowledgeFileClient
+from core.files.clients import FileClient, PrivateFileClient
 from entrypoints.litestar.cli.commands.storage import init_buckets_command
 from infra.s3.clients import S3PrivateResumeFileClient
 
@@ -13,13 +12,13 @@ class TestStorageCliCommands:
         providers = (Mock(),)
         file_client = Mock(spec=FileClient)
         file_client.init_storage = AsyncMock()
-        knowledge_file_client = Mock(spec=KnowledgeFileClient)
-        knowledge_file_client.init_storage = AsyncMock()
+        private_file_client = Mock(spec=PrivateFileClient)
+        private_file_client.init_storage = AsyncMock()
         resume_photo_client = Mock(spec=S3PrivateResumeFileClient)
         resume_photo_client.init_storage = AsyncMock()
         command_container = Mock()
         command_container.get = AsyncMock(
-            side_effect=[file_client, knowledge_file_client, resume_photo_client],
+            side_effect=[file_client, private_file_client, resume_photo_client],
         )
         command_container.close = AsyncMock()
 
@@ -38,11 +37,11 @@ class TestStorageCliCommands:
         make_async_container.assert_called_once_with(*providers)
         assert command_container.get.await_args_list == [
             ((FileClient,), {}),
-            ((KnowledgeFileClient,), {}),
+            ((PrivateFileClient,), {}),
             ((S3PrivateResumeFileClient,), {}),
         ]
         file_client.init_storage.assert_awaited_once_with()
-        knowledge_file_client.init_storage.assert_awaited_once_with()
+        private_file_client.init_storage.assert_awaited_once_with()
         resume_photo_client.init_storage.assert_awaited_once_with()
         command_container.close.assert_awaited_once_with()
 

@@ -1,10 +1,10 @@
 from dataclasses import dataclass
 
+from core.files.clients import PrivateFileRollbackRegistrar
 from core.knowledge.exceptions import (
     InvalidKnowledgeDataError,
     KnowledgeFileNotFoundError,
 )
-from core.knowledge.files.clients import KnowledgeFileRollbackRegistrar
 from core.knowledge.files.enums import KnowledgeFileKind, KnowledgeFileProcessing
 from core.knowledge.files.schemas import (
     DeleteKnowledgeAttachmentParams,
@@ -28,7 +28,7 @@ class KnowledgeFilesUseCase:
     item_storage: KnowledgeItemsStorage
     file_storage: KnowledgeFilesStorage
     file_service: KnowledgeFileCrudService
-    rollback_registrar: KnowledgeFileRollbackRegistrar
+    rollback_registrar: PrivateFileRollbackRegistrar
 
     async def upload_attachment(self, *, params: UploadKnowledgeAttachmentParams) -> KnowledgeFile:
         item = await self.item_storage.get_item_for_author(

@@ -19,6 +19,7 @@ from core.finance.schemas import (
     FinanceStatisticsFact,
     FinanceStatisticsHistoryPeriod,
     FinanceStatisticsParams,
+    FinanceStatisticsShare,
     FinanceStatisticsSource,
     FinanceStatisticsWindow,
 )
@@ -87,9 +88,14 @@ def test_history_retains_saved_amount_shifted_into_an_earlier_local_day(
                         occurred_at=datetime(2026, 2, 1, 1, tzinfo=UTC),
                         kind=FinanceKind.INCOME,
                         amount=Amount(90),
-                        category_id="salary",
-                        category_name="Salary",
-                        category_period=february,
+                        shares=[
+                            FinanceStatisticsShare(
+                                amount=Amount(90),
+                                category_id="salary",
+                                category_name="Salary",
+                                category_period=february,
+                            ),
+                        ],
                     ),
                 ],
                 currencies=[FinanceCurrency.RUB],
@@ -163,9 +169,14 @@ def test_month_categories_follow_stable_identity_and_exclude_end_boundary():
             occurred_at=datetime(2026, month, 2, tzinfo=UTC),
             kind=FinanceKind.INCOME,
             amount=Amount(amount),
-            category_id=category_id,
-            category_name=name,
-            category_period=date(2026, month, 1),
+            shares=[
+                FinanceStatisticsShare(
+                    amount=Amount(amount),
+                    category_id=category_id,
+                    category_name=name,
+                    category_period=date(2026, month, 1),
+                ),
+            ],
         )
         for month, amount, category_id, name in [
             (1, "10.125", "salary", "Old name"),
@@ -179,9 +190,14 @@ def test_month_categories_follow_stable_identity_and_exclude_end_boundary():
             occurred_at=current.end,
             kind=FinanceKind.INCOME,
             amount=Amount(1000),
-            category_id="salary",
-            category_name="Future",
-            category_period=date(2027, 1, 1),
+            shares=[
+                FinanceStatisticsShare(
+                    amount=Amount(1000),
+                    category_id="salary",
+                    category_name="Future",
+                    category_period=date(2027, 1, 1),
+                ),
+            ],
         ),
     )
     result = FinanceStatisticsService().breakdown(
@@ -214,9 +230,14 @@ def test_calendar_month_compares_entire_previous_month_including_leap_day():
             occurred_at=datetime(2024, month, day, tzinfo=UTC),
             kind=FinanceKind.EXPENSE,
             amount=Amount(amount),
-            category_id="food",
-            category_name="Food",
-            category_period=date(2024, month, 1),
+            shares=[
+                FinanceStatisticsShare(
+                    amount=Amount(amount),
+                    category_id="food",
+                    category_name="Food",
+                    category_period=date(2024, month, 1),
+                ),
+            ],
         )
         for month, day, amount in [(2, 29, 20), (3, 31, 30)]
     ]

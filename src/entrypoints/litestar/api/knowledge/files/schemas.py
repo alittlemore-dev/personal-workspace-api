@@ -139,9 +139,7 @@ class KnowledgeUploadRequestSchema(CamelCaseSchema):
     def validate_file_metadata(self) -> Self:  # noqa: N804
         original_name = self.file.filename
         mime_type = self.file.content_type or "application/octet-stream"
-        if not original_name or (
-            len(original_name) > constants.knowledge_files.original_name_max_length
-        ):
+        if not original_name or (len(original_name) > constants.files.original_name_max_length):
             message = "Uploaded file name is invalid"
             raise ValueError(message)
         if len(mime_type) > constants.knowledge_files.mime_type_max_length:
@@ -191,7 +189,7 @@ class KnowledgeAttachmentUploadRequestSchema(KnowledgeUploadRequestSchema):
             author_username=author_username,
             kind=KnowledgeFileKind.ATTACHMENT,
             name=self.name,
-            max_size_bytes=constants.knowledge_files.attachment_max_size_bytes,
+            max_size_bytes=constants.files.attachment_max_size_bytes,
         )
 
 

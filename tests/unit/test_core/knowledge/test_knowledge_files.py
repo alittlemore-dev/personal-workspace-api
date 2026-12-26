@@ -4,6 +4,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
+from core.files.clients import PrivateFileClient, PrivateFileRollbackRegistrar
 from core.files.exceptions import (
     ContentTypeNotAllowedError,
     FileImageOptimizationError,
@@ -13,11 +14,7 @@ from core.files.exceptions import (
 )
 from core.files.storages import FileStorage
 from core.knowledge.exceptions import KnowledgeFileNotFoundError
-from core.knowledge.files.clients import (
-    KnowledgeFileClient,
-    KnowledgeFileRollbackRegistrar,
-    KnowledgePhotoProcessor,
-)
+from core.knowledge.files.clients import KnowledgePhotoProcessor
 from core.knowledge.files.enums import KnowledgeFileKind, KnowledgeFileProcessing
 from core.knowledge.files.schemas import (
     DeleteKnowledgeAttachmentParams,
@@ -50,9 +47,9 @@ class TestKnowledgeFileCrudService(TestCase):
     def setup(self) -> None:
         self.storage = Mock(spec=KnowledgeFilesStorage)
         self.shared_file_storage = Mock(spec=FileStorage)
-        self.client = Mock(spec=KnowledgeFileClient)
+        self.client = Mock(spec=PrivateFileClient)
         self.photo_processor = Mock(spec=KnowledgePhotoProcessor)
-        self.rollback_registrar = Mock(spec=KnowledgeFileRollbackRegistrar)
+        self.rollback_registrar = Mock(spec=PrivateFileRollbackRegistrar)
         self.file_name_generator = Mock(return_value="attachments/object.bin")
         self.rules = KnowledgeFileRules(
             values={
@@ -454,7 +451,7 @@ class TestKnowledgeFilesUseCase(TestCase):
         self.item_storage = Mock(spec=KnowledgeItemsStorage)
         self.file_storage = Mock(spec=KnowledgeFilesStorage)
         self.file_service = Mock(spec=KnowledgeFileCrudService)
-        self.rollback_registrar = Mock(spec=KnowledgeFileRollbackRegistrar)
+        self.rollback_registrar = Mock(spec=PrivateFileRollbackRegistrar)
         self.use_case = KnowledgeFilesUseCase(
             item_storage=self.item_storage,
             file_storage=self.file_storage,

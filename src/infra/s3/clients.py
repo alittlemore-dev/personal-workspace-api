@@ -10,14 +10,10 @@ from botocore.exceptions import BotoCoreError, ClientError
 from types_aiobotocore_s3.client import S3Client
 from types_aiobotocore_s3.type_defs import CORSConfigurationTypeDef
 
-from core.files.clients import FileClient
+from core.files.clients import FileClient, PrivateFileClient
 from core.files.exceptions import FileClientInternalError, NamespaceNotAllowedError
 from core.files.schemas import FileUploadResult
 from core.files.types import Namespace
-from core.knowledge.files.clients import (
-    KnowledgeFileClient,
-    KnowledgeFileObjectCleaner,
-)
 from infra.config.loggers import logger
 from infra.config.settings import settings
 
@@ -217,7 +213,7 @@ class S3PrivateResumeFileClient(FileClient):
         try:
             await self.internal_client.head_bucket(Bucket=namespace)
         except ClientError as error:
-            if not S3KnowledgeFileClient.bucket_is_not_found(error=error):
+            if not S3PrivateFileClient.bucket_is_not_found(error=error):
                 raise
             await self.internal_client.create_bucket(Bucket=namespace)
         for operation in (
@@ -227,7 +223,7 @@ class S3PrivateResumeFileClient(FileClient):
             try:
                 await operation(Bucket=namespace)
             except ClientError as error:
-                if not S3KnowledgeFileClient.operation_is_absent_or_unsupported(error=error):
+                if not S3PrivateFileClient.operation_is_absent_or_unsupported(error=error):
                     raise
 
     async def upload_file(
@@ -284,7 +280,7 @@ class S3PrivateResumeFileClient(FileClient):
 
 
 @dataclass(kw_only=True)
-class S3KnowledgeFileClient(KnowledgeFileClient, KnowledgeFileObjectCleaner):
+class S3PrivateFileClient(PrivateFileClient):
     internal_client: S3Client
     bucket_name: str
     stream_chunk_size_bytes: int
@@ -292,7 +288,7 @@ class S3KnowledgeFileClient(KnowledgeFileClient, KnowledgeFileObjectCleaner):
     async def ensure_namespace_exists(self) -> None:
         if not await self.bucket_exists():
             await self.internal_client.create_bucket(Bucket=self.bucket_name)
-            logger.info("Private knowledge bucket created", bucket_name=self.bucket_name)
+            logger.info("Private bucket created", bucket_name=self.bucket_name)
         for operation in (
             self.internal_client.delete_bucket_policy,
             self.internal_client.delete_bucket_cors,
@@ -303,7 +299,7 @@ class S3KnowledgeFileClient(KnowledgeFileClient, KnowledgeFileObjectCleaner):
                 if not self.operation_is_absent_or_unsupported(error=error):
                     raise
         logger.info(
-            "Private knowledge bucket access policy verified",
+            "Private bucket access policy verified",
             bucket_name=self.bucket_name,
         )
 
@@ -324,7 +320,7 @@ class S3KnowledgeFileClient(KnowledgeFileClient, KnowledgeFileObjectCleaner):
             )
         except ClientError as error:
             logger.exception(
-                "Private knowledge file upload failed",
+                "Private file upload failed",
                 bucket_name=self.bucket_name,
             )
             raise FileClientInternalError(message="Private file upload failed") from error
@@ -337,7 +333,7 @@ class S3KnowledgeFileClient(KnowledgeFileClient, KnowledgeFileObjectCleaner):
             )
         except ClientError as error:
             logger.exception(
-                "Private knowledge file read failed",
+                "Private file read failed",
                 bucket_name=self.bucket_name,
             )
             raise FileClientInternalError(message="Private file read failed") from error
@@ -347,7 +343,7 @@ class S3KnowledgeFileClient(KnowledgeFileClient, KnowledgeFileObjectCleaner):
                 yield chunk
         except ClientError as error:
             logger.exception(
-                "Private knowledge file stream failed",
+                "Private file stream failed",
                 bucket_name=self.bucket_name,
             )
             raise FileClientInternalError(message="Private file stream failed") from error
@@ -369,7 +365,7 @@ class S3KnowledgeFileClient(KnowledgeFileClient, KnowledgeFileObjectCleaner):
                 failed_count += 1
         if failed_count:
             logger.error(
-                "Private knowledge object cleanup incomplete",
+                "Private object cleanup incomplete",
                 bucket_name=self.bucket_name,
                 failed_count=failed_count,
                 total_count=len(object_names),

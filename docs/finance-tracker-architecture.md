@@ -129,6 +129,37 @@ the transaction is created or explicitly assigned to another category. The trans
 The occurrence timestamp must resolve to the transaction's month in the tracker time zone. The
 creation timestamp is audit metadata and does not select the exchange rate.
 
+An expense may carry one optional receipt. The API accepts up to 500 ordered items. A unit or
+unit price requires a positive quantity. When both quantity and unit price are present, the gross
+line amount must match their product rounded half up in the original currency. Otherwise the
+entered line amount defines the gross. Subtract each line discount and then the receipt discount.
+The resulting total must be positive.
+
+An optional ordered `taxes` list holds up to 20 receipt-wide taxes. Each tax has a trimmed
+`name` (blank or up to 80 characters), a `mode` of `money` or `percent`, a positive decimal
+string `value` and an `included` flag. Fixed amounts use the original currency precision.
+Percentages allow up to four decimal places and cannot exceed 100. Earlier receipts and
+revisions without this field have no taxes.
+
+Each added percentage applies independently to the discounted total. For included percentages,
+subtract the included fixed amounts from that total. Each included percentage contributes
+`remainder * rate / (100 + sum of included rates)`. Round each tax half up
+in the original currency. Included taxes together cannot exceed the discounted total. The
+transaction amount must equal the discounted total plus all added taxes.
+
+The receipt discount is allocated in original currency minor units in proportion to each line
+after its own discount. The combined added tax is then allocated in proportion to each line
+after both discounts. In each allocation, remaining units go to the largest fractional remainders,
+breaking ties by input order. Each line inherits the transaction category unless it names an
+expense snapshot in the same month. If that snapshot is permanently deleted, its ID remains in
+the receipt and its share becomes uncategorized. Budget categories, limits, statistics and history
+split the saved conversion in proportion to these net amounts, rounding after aggregation. The
+whole transaction contributes once to balances.
+
+`GET /api/finance/products?query=...` searches the owner's active purchases by partial name or
+barcode. The latest matching entry for each barcode (or name for uncoded products) supplies the
+unit and original price. Exact barcode matches come first. The result contains at most 20 products.
+
 ### 4.5. Monthly calculations
 
 All calculations exclude soft-deleted transactions.
@@ -224,6 +255,7 @@ it matches the immutable category kind.
 - `exchange_rate_set_id`;
 - `occurred_at`;
 - non-null `description`;
+- optional typed `receipt` with ordered items, discounts and taxes in the original currency;
 - `source` (`web` or `telegram`);
 - immutable `author_id` and `author_label` snapshots (web username or numeric Telegram ID and connection label);
 - confirmed form `operation_id` (empty for web transactions);
@@ -402,6 +434,24 @@ is changed.
 Updates and deletions require the current optimistic version. A stale request fails with a conflict
 rather than overwriting another change. Revision insertion and current-state mutation occur in the
 same database transaction.
+
+Omitting `receipt` preserves existing details for older clients. Explicit `null` removes details on
+an editable expense. Closed expenses allow adding or correcting a receipt only when all other
+fields and every category total stay unchanged. These updates preserve the timestamp and rate,
+advance the transaction version and record the prior receipt without triggering notifications.
+
+### Private operation attachments
+
+The protected `/api/finance/attachments/{kind}/{operation_id}` route accepts `transaction` or
+`movement` in any month. Use GET to list files, POST multipart `file` and `requestId` after the
+operation saves, and GET or DELETE with `/{file_id}` appended. The request UUID identifies retries
+of the same file for that operation. Linked income and its payout share the movement's files.
+The tracker lock serializes changes and enforces a maximum of five files per operation. Each
+file can be up to 20 MiB. Supported formats are JPEG, PNG, WebP, GIF, PDF, XLSX, ODS and UTF-8 CSV.
+
+Files use the private MinIO client with the finance prefix. Downloads stream through the owner
+check with forced attachment disposition and no caching. Failed transactions clean up uploads.
+Removal schedules object cleanup after commit. File changes leave the operation version intact.
 
 ## 9. Telegram integration
 
@@ -587,9 +637,9 @@ period, reject future months, and scope every query and transaction lookup to th
 owner. The API supports creating transactions in any stored past month. Use
 `POST /api/finance/months/{year}/{month}/ensure` with a currency to initialize a missing month
 from the current month's category names and stable identities, without plans or a balance transfer.
-Historical transaction requests use category snapshot IDs from the target month. Updating,
-soft-deleting, or restoring a historical operation requires its persisted creation month to equal
-the current tracker-local month. Changes older than the immediately preceding month do not dispatch
+Historical transaction requests use category snapshot IDs from the target month. Changes other
+than receipt details and attachments, including soft deletion and restoration, require creation
+in the current tracker-local month. Changes older than the immediately preceding month do not dispatch
 finance events or check active asset goals. Category plans, month currency, and opening balances
 remain locked for past months. The web interface continues to offer late entry for the preceding
 month. Late transaction changes do not update the current month's opening balance.

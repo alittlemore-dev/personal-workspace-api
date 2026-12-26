@@ -168,6 +168,7 @@ class AssetRevisionResponse(MovementFields):
 
 
 class AssetMovementResponse(AssetRevisionResponse):
+    attachment_count: int = Field(description="Number of private attachments.", examples=[1])
     id: str
     request_id: UUID
     created_at: datetime
@@ -178,6 +179,7 @@ class AssetMovementResponse(AssetRevisionResponse):
         return cls(
             **state.model_dump(),
             id=movement.id,
+            attachment_count=movement.attachment_count,
             request_id=movement.request_id,
             created_at=movement.created_at,
         )

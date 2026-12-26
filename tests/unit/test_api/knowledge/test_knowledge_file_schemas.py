@@ -71,7 +71,7 @@ async def test_attachment_schema_builds_bounded_domain_upload_params() -> None:
             mime_type="text/plain",
             content=b"private",
         )
-        assert upload_file.read_size == constants.knowledge_files.attachment_max_size_bytes + 1
+        assert upload_file.read_size == constants.files.attachment_max_size_bytes + 1
     finally:
         upload_file.file.close()
 

@@ -1,8 +1,12 @@
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal
 
 from core.files.enums import FilePurpose
 from core.files.schemas import FileRule, FileRules
+from core.finance.attachments.schemas import FinanceAttachmentConfig
+from core.finance.schemas import FinanceReceiptLimits
 
 
 class VaultConstants:
@@ -73,14 +77,6 @@ class TaskiqConstants:
     sync_finance_rates_task_name: Literal["sync_finance_rates"] = "sync_finance_rates"
 
 
-class FinanceConstants:
-    bank_of_russia_url: str = "https://www.cbr.ru/scripts/XML_daily.asp"
-    http_timeout_seconds: int = 10
-    sync_interval_seconds: int = 14_400
-    draft_ttl_seconds: int = 1800
-    event_lifetime_seconds: int = 86_400
-
-
 class TelegramConstants:
     delivery_lease_key_prefix: str = "telegram:delivery:"
     delivery_lease_ttl_seconds: int = 90
@@ -114,6 +110,12 @@ class FilesConstants:
     resume_photo_max_dimension: int = 800
     attachment_mime_types: frozenset[str] = frozenset({"*/*"})
     attachment_max_size_bytes: int = 20 * 1024 * 1024
+    multipart_overhead_max_size_bytes: int = 64 * 1024
+    attachment_request_max_body_size_bytes: int = (
+        attachment_max_size_bytes + multipart_overhead_max_size_bytes
+    )
+    original_name_max_length: int = 255
+    stream_chunk_size_bytes: int = 64 * 1024
     rules: FileRules = FileRules(
         values={
             FilePurpose.ATTACHMENT: FileRule(
@@ -125,31 +127,63 @@ class FilesConstants:
     )
 
 
+class FinanceConstants:
+    receipt_limits: FinanceReceiptLimits = FinanceReceiptLimits(
+        max_items=500,
+        max_product_name_length=255,
+        max_barcode_length=128,
+        max_taxes=20,
+        max_tax_name_length=80,
+    )
+    product_search_limit: int = 20
+    attachment_media_types: Mapping[str, str] = MappingProxyType(
+        {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+            ".pdf": "application/pdf",
+            ".csv": "text/csv",
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+        },
+    )
+    attachments: FinanceAttachmentConfig = FinanceAttachmentConfig(
+        namespace=MinioBucketNamesConstants.knowledge_private,
+        folder="finance",
+        max_size_bytes=FilesConstants.attachment_max_size_bytes,
+        max_name_length=FilesConstants.original_name_max_length,
+        max_files=5,
+    )
+    bank_of_russia_url: str = "https://www.cbr.ru/scripts/XML_daily.asp"
+    http_timeout_seconds: int = 10
+    sync_interval_seconds: int = 14_400
+    draft_ttl_seconds: int = 1800
+    event_lifetime_seconds: int = 86_400
+
+
 class KnowledgeFilesConstants:
     attachment_mime_types: frozenset[str] = frozenset({"*/*"})
     photo_mime_types: frozenset[str] = frozenset(
         {"image/jpeg", "image/png", "image/webp"},
     )
-    attachment_max_size_bytes: int = 20 * 1024 * 1024
     photo_max_size_bytes: int = 5 * 1024 * 1024
-    multipart_overhead_max_size_bytes: int = 64 * 1024
-    attachment_request_max_body_size_bytes: int = (
-        attachment_max_size_bytes + multipart_overhead_max_size_bytes
-    )
     photo_request_max_body_size_bytes: int = (
-        photo_max_size_bytes + multipart_overhead_max_size_bytes
+        photo_max_size_bytes + FilesConstants.multipart_overhead_max_size_bytes
     )
-    original_name_max_length: int = 255
     mime_type_max_length: int = 255
     photo_max_width_px: int = 2048
     photo_max_height_px: int = 2048
     photo_max_source_pixels: int = 4096 * 4096
     photo_webp_quality: int = 82
     photo_webp_method: int = 6
-    stream_chunk_size_bytes: int = 64 * 1024
     attachment_folder: str = "attachments"
     editor_image_folder: str = "editor-images"
     person_photo_folder: str = "person-photos"
+
+
+class PrivateResponseConstants:
     content_disposition_header_name: Literal["Content-Disposition"] = "Content-Disposition"
     content_type_options_header_name: Literal["X-Content-Type-Options"] = "X-Content-Type-Options"
     content_type_options_header_value: Literal["nosniff"] = "nosniff"
@@ -158,8 +192,7 @@ class KnowledgeFilesConstants:
 
 
 class RequestLoggingConstants:
-    private_knowledge_path_prefix: Literal["/api/knowledge"] = "/api/knowledge"
-    private_knowledge_safe_path: Literal["/api/knowledge/{private}"] = "/api/knowledge/{private}"
+    private_path_prefixes: tuple[str, ...] = ("/api/knowledge", "/api/finance/attachments")
 
 
 class ResumeExportConstants:
@@ -202,6 +235,7 @@ class Constants:
     files: FilesConstants = FilesConstants()
     knowledge_files: KnowledgeFilesConstants = KnowledgeFilesConstants()
     vault: VaultConstants = VaultConstants()
+    private_response: PrivateResponseConstants = PrivateResponseConstants()
     request_logging: RequestLoggingConstants = RequestLoggingConstants()
     resume_export: ResumeExportConstants = ResumeExportConstants()
     search: SearchConstants = SearchConstants()

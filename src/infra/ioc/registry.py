@@ -17,6 +17,7 @@ from infra.ioc.prodivers.knowledge import (
     KnowledgeFilesProvider,
     KnowledgeItemsProvider,
     KnowledgePeopleProvider,
+    KnowledgeRecipesProvider,
 )
 from infra.ioc.prodivers.notifications_provider import NotificationsProvider
 from infra.ioc.prodivers.private_files_provider import PrivateFilesProvider
@@ -47,6 +48,7 @@ def get_providers() -> Iterable[Provider]:
         KnowledgeFilesProvider(),
         KnowledgeDatesProvider(),
         KnowledgePeopleProvider(),
+        KnowledgeRecipesProvider(),
         WikiLinksProvider(),
         ResponseCacheWarmProvider(),
         HealthcheckProvider(),

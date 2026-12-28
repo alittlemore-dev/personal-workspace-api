@@ -69,6 +69,7 @@ def apply_openapi_request_body_metadata(
                     apply_binary_response_metadata(operation=operation, metadata=binary_response)
                 apply_upload_metadata(
                     operation=operation,
+                    field=route_handler.opt.get("upload_field", "file"),
                     media_types=route_handler.opt.get("upload_media_types", ()),
                 )
                 if metadata is not None:
@@ -122,9 +123,14 @@ def apply_request_body_metadata(
             media_type_schema.examples = dict(metadata.examples)
 
 
-def apply_upload_metadata(*, operation: Operation, media_types: tuple[str, ...]) -> None:
+def apply_upload_metadata(
+    *,
+    operation: Operation,
+    field: str,
+    media_types: tuple[str, ...],
+) -> None:
     if not media_types or not isinstance(operation.request_body, RequestBody):
         return
     multipart = operation.request_body.content.get("multipart/form-data")
     if multipart is not None:
-        multipart.encoding = {"file": Encoding(content_type=", ".join(media_types))}
+        multipart.encoding = {field: Encoding(content_type=", ".join(media_types))}

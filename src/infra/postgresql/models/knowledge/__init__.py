@@ -13,6 +13,7 @@ from infra.postgresql.models.knowledge.people import (
     PersonRelationshipModel,
     PersonRelationshipTypeModel,
 )
+from infra.postgresql.models.knowledge.recipes import RecipeModel
 
 __all__ = [
     "KnowledgeDateDetailsModel",
@@ -24,4 +25,5 @@ __all__ = [
     "PersonDetailsModel",
     "PersonRelationshipModel",
     "PersonRelationshipTypeModel",
+    "RecipeModel",
 ]

@@ -131,6 +131,17 @@ class TestOpenApiContract:
         for path, method, content_type in cases:
             multipart = paths[path][method]["requestBody"]["content"]["multipart/form-data"]
             assert multipart["encoding"]["file"]["contentType"] == content_type
+        for method, suffix in (
+            ("post", "/with-photos"),
+            ("put", "/{recipe_id}/with-photos"),
+            ("post", "/{recipe_id}/confirm-with-photos"),
+        ):
+            operation = paths[f"/api/knowledge/recipes{suffix}"][method]
+            multipart = operation["requestBody"]["content"]["multipart/form-data"]
+            assert (
+                multipart["encoding"]["photos"]["contentType"]
+                == "image/jpeg, image/png, image/webp"
+            )
 
     def test_error_examples_preserve_required_nullable_fields(self, app: Litestar) -> None:
         schema = app.openapi_schema.to_schema()

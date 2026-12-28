@@ -1,18 +1,34 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import func, inspect, literal, or_, select, union_all
+from sqlalchemy import ColumnElement, exists, func, inspect, literal, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from core.knowledge.items.enums import KnowledgeItemKind
 from core.vault.schemas import VaultEntry, VaultKindStatistics
 from core.vault.storages import VaultStorage
 from infra.postgresql.models import VaultEntryModel
+from infra.postgresql.models.knowledge import KnowledgeItemModel, RecipeModel
 
 
 @dataclass(kw_only=True)
 class VaultDatabaseStorage(VaultStorage):
     session: AsyncSession
+
+    @staticmethod
+    def visible(model: type[VaultEntryModel], author_username: str) -> ColumnElement[bool]:
+        owned = model.author_username == author_username
+        if model is not KnowledgeItemModel:
+            return owned
+        return owned & (
+            (KnowledgeItemModel.kind != KnowledgeItemKind.RECIPE)
+            | exists().where(
+                RecipeModel.item_id == KnowledgeItemModel.id,
+                RecipeModel.author_username == author_username,
+                RecipeModel.confirmed,
+            )
+        )
 
     async def list_recent(self, *, author_username: str, limit: int) -> list[VaultEntry]:
         mapper = inspect(VaultEntryModel)
@@ -31,7 +47,7 @@ class VaultDatabaseStorage(VaultStorage):
                     literal(source_mapper.polymorphic_identity).label("vault_source"),
                     model.vault_kind_expression().label("entry_kind"),
                 )
-                .where(model.author_username == author_username)
+                .where(self.visible(model, author_username))
                 .order_by(model.updated_at.desc(), model.id.desc())
                 .limit(limit),
             )
@@ -89,7 +105,7 @@ class VaultDatabaseStorage(VaultStorage):
                     )
                     .label("active_count"),
                 )
-                .where(model.author_username == author_username)
+                .where(self.visible(model, author_username))
                 .group_by("entry_kind"),
             )
         counts = union_all(*branches).subquery("vault_counts")
